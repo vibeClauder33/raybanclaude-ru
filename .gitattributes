@@ -1,0 +1,7 @@
+# Windows scripts with CRLF so cmd.exe and PowerShell 5.1 read them reliably
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+*.png binary
+*.iss text eol=crlf
+*.ico binary
