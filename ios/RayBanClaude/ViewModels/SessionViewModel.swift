@@ -11,6 +11,8 @@ enum SessionState: String {
     case listening = "Слушаю"
     case thinking = "Думаю"
     case speaking = "Говорю"
+    case watching = "Смотрю с вами"
+    case translating = "Перевожу"
 }
 
 /// Which route a question is currently taking to Claude
@@ -50,6 +52,17 @@ final class SessionViewModel: ObservableObject {
         didSet { if activeFrameSource != oldValue { switchFrameSource() } }
     }
     @Published private(set) var frameSourceStatus: FrameSourceStatus = .disconnected
+
+    /// Glasses: "Смотрим вместе" – Claude keeps seeing and hearing everything. Off = standard mode (only on request).
+    @Published private(set) var isTogether = false
+    /// Live interpretation is running
+    @Published private(set) var isTranslating = false
+    /// Language of the other person (nil = recognized automatically)
+    @Published private(set) var translationLanguage: ListenLanguage?
+    private var lookTask: Task<Void, Never>?
+    /// Answers that arrive while the previous one is still being spoken (live modes)
+    private var waitingReplies: [ClaudeBridge.Reply] = []
+    private let maxWaitingReplies = 4
 
     /// Pairing from QR code – waiting for confirmation
     @Published var pendingPairing: PairingRequest?
@@ -149,7 +162,6 @@ final class SessionViewModel: ObservableObject {
         cameraManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
         rayBanManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
         rayBanManager.gesturesEnabled = config.glassesGestures
-        rayBanManager.keepsCameraOn = config.glassesCameraAlwaysOn
     }
 
     private func setupBindings() {
@@ -275,6 +287,15 @@ final class SessionViewModel: ObservableObject {
         bridge.onPhoneAction = { [weak self] action in
             Task { await self?.handlePhoneAction(action) }
         }
+        bridge.onLiveAction = { [weak self] action, code in
+            switch action {
+            case "stop": self?.stopLive()
+            case "together": self?.setTogether(true)
+            case "translate":
+                self?.startTranslating(code.flatMap { code in ListenLanguage.all.first { $0.code.hasPrefix(code) } })
+            default: break
+            }
+        }
         bridge.onServerError = { [weak self] message in
             self?.errorMessage = message
             self?.finishProcessing()
@@ -288,6 +309,10 @@ final class SessionViewModel: ObservableObject {
             self.foreignListening = nil
             Task { await self.handleUserSpeech(message) }
         }
+        speechManager.isDirectRequest = { [weak self] text in
+            guard let self, self.activeFrameSource == .rayBan, self.config.answerWithoutWakeWord, !self.isProcessing else { return false }
+            return NaturalRequest.matches(text) || LiveCommand.parse(text, isLive: false) != nil
+        }
         speechManager.onVoiceNote = { [weak self] note in
             self?.transcript.append(TranscriptMessage(role: .system, text: "🔈 [build \(Self.buildNumber)] \(note)"))
         }
@@ -297,6 +322,15 @@ final class SessionViewModel: ObservableObject {
         }
         speechManager.onSpeechFinished = { [weak self] in
             guard let self, self.state == .speaking else { return }
+            if !self.waitingReplies.isEmpty {
+                let next = self.waitingReplies.removeFirst()
+                self.speak(next.text, audioPath: next.audioPath, audioData: next.audioData)
+                return
+            }
+            if self.isLive {
+                self.goIdle()
+                return
+            }
             // canTalk instead of isConnected – otherwise there was never a follow-up without a PC (direct)
             if self.config.autoListen && self.canTalk {
                 // Wait briefly for a follow-up – with the wake word, return to standby afterwards
@@ -341,6 +375,8 @@ final class SessionViewModel: ObservableObject {
     /// Resting state without active recording: with wake word "Say Hey Claude", otherwise "Готов"
     private var restingState: SessionState {
         guard canTalk else { return .disconnected }
+        if isTranslating { return .translating }
+        if isTogether { return .watching }
         return config.wakeWordEnabled ? .standby : .idle
     }
 
@@ -348,7 +384,9 @@ final class SessionViewModel: ObservableObject {
     func goIdle() {
         foreignListening = nil
         guard !speechManager.isSpeaking else { return }
-        if canTalk && config.wakeWordEnabled {
+        if canTalk && isLive {
+            listenLive()
+        } else if canTalk && config.wakeWordEnabled {
             speechManager.enterStandby()
         } else {
             speechManager.releaseMicrophone() // without the wake word nobody needs the microphone
@@ -454,9 +492,126 @@ final class SessionViewModel: ObservableObject {
         await rayBanManager.register()
     }
 
+    // MARK: - Live modes of the glasses
+
+    var isLive: Bool { isTogether || isTranslating }
+
+    /// The two modes at the top: standard (camera and answer only on request) ↔ "Смотрим вместе"
+    func setTogether(_ on: Bool) {
+        guard on else {
+            isTranslating = false
+            endTogether()
+            goIdle()
+            return
+        }
+        guard canGoLive() else { return }
+        isTranslating = false
+        if activeFrameSource != .rayBan { activeFrameSource = .rayBan }
+        isTogether = true
+        rayBanManager.keepsCameraOn = true
+        notice = "Смотрим вместе: говорите как обычно"
+        Chime.shared.play()
+        beginLive()
+        startLooking()
+    }
+
+    /// Continuous interpretation of another person – available in both modes
+    func startTranslating(_ language: ListenLanguage?) {
+        guard canGoLive() else { return }
+        translationLanguage = language
+        isTranslating = true
+        notice = "Перевожу на русский. Скажите «стоп», чтобы закончить"
+        Chime.shared.play()
+        beginLive()
+    }
+
+    /// "Стоп": ends the interpretation first, then watching together
+    func stopLive() {
+        speechManager.stopSpeaking()
+        waitingReplies.removeAll()
+        if isTranslating { isTranslating = false } else { endTogether() }
+        Chime.shared.play()
+        goIdle()
+    }
+
+    private func endTogether() {
+        isTogether = false
+        lookTask?.cancel()
+        lookTask = nil
+        waitingReplies.removeAll()
+        rayBanManager.keepsCameraOn = false
+    }
+
+    private func canGoLive() -> Bool {
+        guard route == .pc, config.connectionMode == .channel else {
+            errorMessage = "Для этого режима нужна связь с ПК"
+            return false
+        }
+        return true
+    }
+
+    private func beginLive() {
+        Task { try? await bridge.sendLiveStart() } // loads Whisper ahead of the first sentence
+        goIdle()
+    }
+
+    private func listenLive() {
+        do {
+            try speechManager.startLiveListening { [weak self] pcm in
+                Task { @MainActor [weak self] in self?.sendHeard(pcm) }
+            }
+            speechManager.muteLiveListening(false)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func sendHeard(_ pcm: Data) {
+        guard isLive else { return }
+        let translate = isTranslating
+        let picture = translate ? nil : liveFrame().flatMap(LiveFrame.shrink)
+        let language = translate ? translationLanguage.map { String($0.code.prefix(2)) } : nil
+        Task {
+            do {
+                try await bridge.sendLiveAudio(pcm, translate: translate, language: language, image: picture)
+            } catch {
+                print("[Live] Speech not sent: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func liveFrame() -> Data? {
+        guard isTogether, let frame = rayBanManager.freshFrame, !RayBanManager.isNearlyBlack(frame) else { return nil }
+        return frame
+    }
+
+    /// Sends a picture when the scene has changed – not every frame, that would use up the subscription in minutes
+    private func startLooking() {
+        lookTask?.cancel()
+        lookTask = Task { [weak self] in
+            var last: (look: [Int], date: Date)?
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, self.isTogether else { return }
+                guard self.isConnected, !self.isTranslating, !self.isProcessing, !self.speechManager.isSpeaking else { continue }
+                if let last, Date().timeIntervalSince(last.date) < self.config.lookInterval { continue }
+                guard let frame = self.liveFrame(), let look = LiveFrame.fingerprint(frame) else { continue }
+                if let last, !LiveFrame.hasChanged(look, from: last.look) { continue }
+                guard let small = LiveFrame.shrink(frame) else { continue }
+                do {
+                    try await self.bridge.sendLook(small)
+                    last = (look, Date())
+                } catch {
+                    continue
+                }
+            }
+        }
+    }
+
     // MARK: - Frame source
 
     private func switchFrameSource() {
+        if activeFrameSource != .rayBan, isTogether { setTogether(false) }
         cameraManager.stop()
         rayBanManager.stop()
         frameSourceStatus = .disconnected
@@ -546,6 +701,7 @@ final class SessionViewModel: ObservableObject {
     }
 
     func interruptSpeaking() {
+        waitingReplies.removeAll()
         speechManager.stopSpeaking()
         state = restingState
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -596,6 +752,14 @@ final class SessionViewModel: ObservableObject {
         if let confirmation = phoneActions.confirmation, confirmation.options.count == 1, let yes = Self.interpretYesNo(text) {
             if yes { confirmAction(confirmation.options[0]) } else { dismissAction() }
             goIdle()
+            return
+        }
+        if let command = LiveCommand.parse(text, isLive: isLive) {
+            switch command {
+            case .together: setTogether(true)
+            case .translate(let language): startTranslating(language)
+            case .stop: stopLive()
+            }
             return
         }
         if canTalk, let language = ListenLanguage.requested(in: text) {
@@ -792,6 +956,11 @@ final class SessionViewModel: ObservableObject {
     private func handleReply(_ reply: ClaudeBridge.Reply) {
         transcript.append(TranscriptMessage(id: reply.id, role: .assistant, text: reply.text, attachments: reply.attachments))
         finishProcessing()
+        if isLive, speechManager.isSpeaking {
+            waitingReplies.append(reply)
+            if waitingReplies.count > maxWaitingReplies { waitingReplies.removeFirst() }
+            return
+        }
         speak(reply.text, audioPath: reply.audioPath, audioData: reply.audioData)
     }
 
@@ -801,6 +970,8 @@ final class SessionViewModel: ObservableObject {
 
     private func speak(_ text: String, audioPath: String?, audioData: Data? = nil) {
         speechManager.stopListening()
+        // While interpreting, keep listening: the other person doesn't wait for the translation
+        if isTogether, !isTranslating { speechManager.muteLiveListening(true) }
         state = .speaking
         if let audioData {
             speechManager.playAudioData(audioData)

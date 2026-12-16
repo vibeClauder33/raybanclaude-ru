@@ -17,8 +17,8 @@ enum GlassesGesture: Equatable {
 
 /// Camera and gestures of the Ray-Ban Meta (Gen 1 and Gen 2) via the Meta Wearables DAT SDK 1.x.
 ///
-/// With `keepsCameraOn` (default) the camera runs as long as the glasses are selected: Claude sees what you
-/// see and a photo is ready at once. Frames stay on the iPhone – only a question sends one.
+/// With `keepsCameraOn` (“Смотрим вместе”) the camera runs as long as the glasses are selected: Claude sees what you
+/// see and a photo is ready at once.
 /// Switched off, the glasses do NOT film constantly: they are only “ready”. The device session stays
 /// open so that touchpad and capture button events arrive (experimental module `MWDATInputs`) – the
 /// camera, however, only starts for a photo (camera → stream → photo) and switches off again after a short
@@ -308,7 +308,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         return photo
     }
 
-    private var freshFrame: Data? {
+    var freshFrame: Data? {
         Date().timeIntervalSince(latestFrameDate) < frameMaxAge ? latestFrame : nil
     }
 
@@ -364,7 +364,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     }
 
     /// True if the JPEG is (almost) completely black. Undecodable data counts as not black.
-    private static func isNearlyBlack(_ data: Data) -> Bool {
+    static func isNearlyBlack(_ data: Data) -> Bool {
         guard let cgImage = UIImage(data: data)?.cgImage else { return false }
         let side = luminanceProbeSize
         var pixels = [UInt8](repeating: 0, count: side * side)

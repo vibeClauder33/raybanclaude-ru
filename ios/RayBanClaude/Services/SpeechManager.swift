@@ -131,6 +131,9 @@ final class SpeechManager: NSObject, ObservableObject {
     /// Command listening ended without a command (error, timeout, nothing said)
     var onListeningStopped: ((String?) -> Void)?
 
+    /// Clear request without the wake word (standby only)? Checked after every pause.
+    var isDirectRequest: ((String) -> Bool)?
+
     /// Wake word active? Then it returns to standby after every command.
     var wakeWordEnabled = false
 
@@ -143,6 +146,12 @@ final class SpeechManager: NSObject, ObservableObject {
     /// It used to be stopped after every sentence; in the background iOS then won't let it restart.
     private let audioEngine = AVAudioEngine()
     private let sink = RecognitionSink()
+    /// Live modes: everything spoken goes to Whisper on the PC
+    private let segmenter = SpeechSegmenter()
+    private var onSegment: (@Sendable (Data) -> Void)?
+    private var standbyPauseTimer: Timer?
+    /// So many characters of the standby text have already been checked
+    private var standbySeen = 0
     private var tapInstalled = false
     private var languageCode: String = ClaudeConfig.defaultLanguage
 
@@ -223,6 +232,7 @@ final class SpeechManager: NSObject, ObservableObject {
     /// - Parameter language: Listen in another language just this once (to translate someone else).
     func startListening(mode: ListenMode = .command, noSpeechTimeout: TimeInterval? = nil, language: String? = nil) throws {
         if isSpeaking { stopSpeaking() }
+        segmenter.stop()
         stopListening()
 
         guestRecognizer = language.flatMap { SFSpeechRecognizer(locale: Locale(identifier: $0)) }
@@ -245,6 +255,7 @@ final class SpeechManager: NSObject, ObservableObject {
         let session = generation
         pauseHandled = false
         viaWakeWord = false
+        standbySeen = 0
         transcribedText = ""
         listenMode = mode
 
@@ -280,6 +291,8 @@ final class SpeechManager: NSObject, ObservableObject {
         noSpeechTimer = nil
         standbyRefreshTimer?.invalidate()
         standbyRefreshTimer = nil
+        standbyPauseTimer?.invalidate()
+        standbyPauseTimer = nil
         sink.set(nil) // recording continues but no longer goes to any recognition
         recognitionRequest?.endAudio()
         recognitionRequest = nil
@@ -287,6 +300,27 @@ final class SpeechManager: NSObject, ObservableObject {
         recognitionTask = nil
         listenMode = nil
         transcribedText = ""
+    }
+
+    // MARK: Live listening (Whisper on the PC)
+
+    /// Idempotent: listens continuously and delivers every utterance as 16 kHz audio
+    func startLiveListening(_ handler: @escaping @Sendable (Data) -> Void) throws {
+        if listenMode != nil { stopListening() }
+        try ensureEngineRunning()
+        onSegment = handler
+        segmenter.start(handler)
+    }
+
+    func muteLiveListening(_ muted: Bool) { segmenter.setMuted(muted) }
+
+    private func resumeLiveListening() {
+        guard segmenter.isActive, let onSegment else { return }
+        do {
+            try startLiveListening(onSegment)
+        } catch {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.resumeLiveListening() }
+        }
     }
 
     // MARK: Recording (runs continuously while listening)
@@ -301,8 +335,9 @@ final class SpeechManager: NSObject, ObservableObject {
             guard format.channelCount > 0, format.sampleRate > 0 else {
                 throw SpeechError.inputNotReady
             }
-            inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { [sink] buffer, _ in
+            inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { [sink, segmenter] buffer, _ in
                 sink.append(buffer)
+                segmenter.append(buffer)
             }
             tapInstalled = true
         }
@@ -314,6 +349,7 @@ final class SpeechManager: NSObject, ObservableObject {
 
     /// Release the microphone completely (no wake word, app disconnected) – the orange dot disappears too
     func releaseMicrophone() {
+        segmenter.stop()
         stopListening()
         if audioEngine.isRunning { audioEngine.stop() }
         if tapInstalled {
@@ -330,6 +366,10 @@ final class SpeechManager: NSObject, ObservableObject {
             tapInstalled = false
         }
         if audioEngine.isRunning { audioEngine.stop() }
+        if segmenter.isActive {
+            resumeLiveListening()
+            return
+        }
         switch mode {
         case .standby: enterStandby()
         case .command: handleRecognitionEnd()
@@ -337,12 +377,35 @@ final class SpeechManager: NSObject, ObservableObject {
         }
     }
 
+    /// A pause in standby: was the last utterance a clear request?
+    private func checkStandbyUtterance(_ text: String) {
+        guard listenMode == .standby, let isDirectRequest else { return }
+        if text.count < standbySeen { standbySeen = 0 } // the recognizer started a new text
+        let trimSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        let utterance = String(text.dropFirst(standbySeen)).trimmingCharacters(in: trimSet)
+        standbySeen = text.count
+        guard !utterance.isEmpty, isDirectRequest(utterance) else { return }
+        stopListening()
+        Chime.shared.play()
+        onSpeechPause?(utterance)
+    }
+
     private func handleTranscript(_ text: String, isFinal: Bool) {
         switch listenMode {
         case .standby:
             standbyRetries = 0
             // Nothing is shown in standby – only listening for the wake word
-            guard let command = WakeWord.command(in: text) else { return }
+            standbyPauseTimer?.invalidate()
+            guard let command = WakeWord.command(in: text) else {
+                let session = generation
+                standbyPauseTimer = Timer.scheduledTimer(withTimeInterval: pauseThreshold, repeats: false) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, self.generation == session else { return }
+                        self.checkStandbyUtterance(text)
+                    }
+                }
+                return
+            }
             listenMode = .command
             viaWakeWord = true
             standbyRefreshTimer?.invalidate()
@@ -384,7 +447,7 @@ final class SpeechManager: NSObject, ObservableObject {
         standbyRetries += 1
         let delay = min(0.3 * Double(standbyRetries), 5.0)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.listenMode == nil, !self.isSpeaking, self.wakeWordEnabled else { return }
+            guard let self, self.listenMode == nil, !self.isSpeaking, self.wakeWordEnabled, !self.segmenter.isActive else { return }
             self.enterStandby()
         }
     }

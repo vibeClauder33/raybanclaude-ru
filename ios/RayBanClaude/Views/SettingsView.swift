@@ -285,8 +285,10 @@ struct SettingsView: View {
             if let hint = rayBanManager.updateHint {
                 Label(hint, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(Color.hudWarn)
             }
-            Toggle("Камера всегда включена", isOn: $viewModel.config.glassesCameraAlwaysOn)
-            Text("Claude сразу видит то же, что и вы. Кадр уходит ему только с вопросом. Быстрее садится батарея очков.")
+            Toggle("Отвечать без «Эй, Клод»", isOn: $viewModel.config.answerWithoutWakeWord)
+            LabeledContent("Смотрим вместе: не чаще", value: String(format: "%.0f с", viewModel.config.lookInterval))
+            Slider(value: $viewModel.config.lookInterval, in: 5...60, step: 5)
+            Text("Кадр уходит Claude, только если картинка изменилась. Чем чаще, тем быстрее тратится лимит подписки.")
                 .font(.caption).foregroundStyle(.secondary)
             Toggle("Жесты (пробная функция)", isOn: $viewModel.config.glassesGestures)
             if viewModel.config.glassesGestures, rayBanManager.isRegistered {

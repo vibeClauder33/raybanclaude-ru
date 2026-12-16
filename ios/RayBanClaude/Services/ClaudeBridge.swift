@@ -43,6 +43,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
     /// Claude remembered or forgot something (on the PC): op = "add" | "remove"
     var onMemory: ((_ op: String, _ items: [String]) -> Void)?
     var onServerError: ((String) -> Void)?
+    /// Whisper on the PC understood a switch: action and language code
+    var onLiveAction: ((String, String?) -> Void)?
     var onConnected: (() -> Void)?
     var onDisconnected: (() -> Void)?
 
@@ -288,6 +290,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
         case "memory":
             guard let op = json["op"] as? String, let items = json["items"] as? [String] else { return }
             onMemory?(op, items)
+        case "live":
+            if let action = json["action"] as? String { onLiveAction?(action, json["lang"] as? String) }
         case "error":
             onServerError?(json["message"] as? String ?? "Неизвестная ошибка сервера")
         default:
@@ -415,6 +419,27 @@ final class ClaudeBridge: NSObject, ObservableObject {
     func sendMemory(_ items: [String], enabled: Bool) async throws {
         guard state == .connected, config.connectionMode == .channel else { return }
         try await sendJSON(["type": "memory_sync", "items": enabled ? items : [], "enabled": enabled])
+    }
+
+    // MARK: Live modes
+
+    func sendLiveStart() async throws {
+        try await sendJSON(["type": "live_start"])
+    }
+
+    func sendLook(_ jpeg: Data) async throws {
+        guard state == .connected else { throw BridgeError.notConnected }
+        try await sendJSON(["type": "live_look", "image": jpeg.base64EncodedString()])
+    }
+
+    func sendLiveAudio(_ pcm: Data, translate: Bool, language: String?, image: Data?) async throws {
+        guard state == .connected else { throw BridgeError.notConnected }
+        var payload: [String: Any] = [
+            "type": "live_audio", "pcm": pcm.base64EncodedString(), "live": translate ? "translate" : "together",
+        ]
+        if let language { payload["lang"] = language }
+        if let image { payload["image"] = image.base64EncodedString() }
+        try await sendJSON(payload)
     }
 
     private func sendJSON(_ payload: [String: Any]) async throws {

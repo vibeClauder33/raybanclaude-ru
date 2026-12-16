@@ -2,7 +2,7 @@
  * Central constants of the channel server (limits, times, HTTP status codes).
  */
 
-export const VERSION = '2.2.0'
+export const VERSION = '2.4.0'
 export const SERVER_NAME = 'raybanclaude'
 
 // ── Units ──────────────────────────────────────────────────────────────
@@ -60,6 +60,14 @@ export const TTS_TIMEOUT_MS = 20_000
 export const WS_IDLE_TIMEOUT_SECONDS = 120
 export const PHONE_ACTION_TIMEOUT_MS = 25_000
 export const MAX_ACTION_RESULT_CHARS = 300
+
+// ── Live modes of the glasses ────────────────────────────────────────────
+export const MAX_SPEECH_SECONDS = 20
+const PCM_BYTES_PER_SECOND = 32_000            // 16 kHz, 16 bit, mono
+export const MAX_SPEECH_BASE64_CHARS = Math.ceil(MAX_SPEECH_SECONDS * PCM_BYTES_PER_SECOND / 3) * 4 + 4
+export const MAX_HEARD_CHARS = 4000            // overheard speech waiting for the next picture
+export const HEARD_FLUSH_MS = 30_000           // … at most this long
+export const HEARD_POLL_MS = 5000
 
 // ── Memory ─────────────────────────────────────────────────────────────
 export const MAX_MEMORY_ITEMS = 200

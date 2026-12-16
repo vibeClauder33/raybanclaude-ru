@@ -82,6 +82,12 @@ struct ContentView: View {
     private var headerSection: some View {
         VStack(spacing: 0) {
             topBar.padding(.horizontal, 16).padding(.top, 4)
+            if viewModel.activeFrameSource == .rayBan {
+                glassesModeBar.padding(.horizontal, 16).padding(.top, 6)
+            }
+            if viewModel.isTranslating {
+                translationBar.padding(.horizontal, 16).padding(.top, 6)
+            }
             modeSelector.padding(.top, 6)
             if !viewModel.phoneActions.timers.isEmpty {
                 TimersBar(timers: viewModel.phoneActions.timers) { viewModel.phoneActions.cancel($0) }
@@ -197,6 +203,50 @@ struct ContentView: View {
     }
 
     // MARK: - Modes
+
+    /// Glasses: camera and answer on request, or watching along all the time
+    private var glassesModeBar: some View {
+        HStack(spacing: 8) {
+            glassesModeButton("Стандартный", icon: "hand.raised", isActive: !viewModel.isTogether) { viewModel.setTogether(false) }
+            glassesModeButton("Смотрим вместе", icon: "eye", isActive: viewModel.isTogether) { viewModel.setTogether(true) }
+        }
+    }
+
+    private func glassesModeButton(_ title: String, icon: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            haptic(.medium)
+            if !isActive { action() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 13, weight: .semibold))
+                Text(title).font(.hudMono(12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(isActive ? Color.hudCyan : Color.hudMuted)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .hudPanel(border: isActive ? .hudCyan : .hudLineStrong)
+        }
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+
+    private var translationBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "character.bubble").foregroundStyle(Color.hudCyan)
+            Text((viewModel.translationLanguage?.name ?? "любой язык") + " → русский")
+                .font(.hudMono(12, weight: .semibold))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            Button("Стоп") {
+                haptic(.medium)
+                viewModel.stopLive()
+            }
+            .font(.hudMono(12, weight: .semibold))
+            .foregroundStyle(Color.hudBad)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .hudPanel(border: .hudCyan)
+    }
 
     private var modeSelector: some View {
         ScrollViewReader { proxy in
@@ -588,6 +638,8 @@ struct ContentView: View {
         case .listening: Image(systemName: "waveform")
         case .thinking: Image(systemName: "brain")
         case .speaking: Image(systemName: "speaker.wave.2.fill")
+        case .watching: Image(systemName: "eye")
+        case .translating: Image(systemName: "character.bubble")
         }
     }
 
@@ -598,7 +650,7 @@ struct ContentView: View {
         case .standby: return .hudCyan
         case .listening: return .hudBad
         case .thinking: return .hudWarn
-        case .speaking: return .hudCyan
+        case .speaking, .watching, .translating: return .hudCyan
         }
     }
 
@@ -630,7 +682,7 @@ struct ContentView: View {
         case .thinking: return "ellipsis"
         case .speaking: return "stop.fill"
         case .disconnected: return "wifi.slash"
-        case .idle, .standby: return "mic"
+        case .idle, .standby, .watching, .translating: return "mic"
         }
     }
 
