@@ -751,6 +751,15 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         teardown(status: isArmed ? .standby : .disconnected)
     }
 
+    /// Switch the camera off but keep the session – "Смотрим вместе" switches it on again by itself
+    func pauseCameraForAnswer() {
+        guard isArmed, camera != nil, photoWaiter == nil else { return }
+        idleStopTask?.cancel()
+        startTask?.cancel()
+        startTask = nil
+        stopCamera(status: restingStatus)
+    }
+
     /// Rebuild the gesture session (e.g. when the app comes to the foreground)
     func restoreGestureSession() {
         isSuspended = false

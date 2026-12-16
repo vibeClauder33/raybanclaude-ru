@@ -286,6 +286,8 @@ struct SettingsView: View {
                 Label(hint, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(Color.hudWarn)
             }
             Toggle("Отвечать без «Эй, Клод»", isOn: $viewModel.config.answerWithoutWakeWord)
+            Toggle("Выключать камеру на время ответа", isOn: $viewModel.config.stopCameraForAnswer)
+            Text("Включите, если при работающей камере не слышно голоса в очках.").font(.caption).foregroundStyle(.secondary)
             LabeledContent("Смотрим вместе: не чаще", value: String(format: "%.0f с", viewModel.config.lookInterval))
             Slider(value: $viewModel.config.lookInterval, in: 5...60, step: 5)
             Text("Кадр уходит Claude, только если картинка изменилась. Чем чаще, тем быстрее тратится лимит подписки.")

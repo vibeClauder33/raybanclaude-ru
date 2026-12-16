@@ -977,6 +977,7 @@ final class SessionViewModel: ObservableObject {
         speechManager.stopListening()
         // While interpreting, keep listening: the other person doesn't wait for the translation
         if isTogether, !isTranslating { speechManager.muteLiveListening(true) }
+        if config.stopCameraForAnswer, activeFrameSource == .rayBan { rayBanManager.pauseCameraForAnswer() }
         state = .speaking
         if let audioData {
             speechManager.playAudioData(audioData)

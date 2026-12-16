@@ -59,6 +59,8 @@ struct ClaudeConfig: Codable, Equatable {
     var lookInterval: TimeInterval = 10
     /// With the glasses, clear questions ("Что это?") work without the wake word
     var answerWithoutWakeWord: Bool = true
+    /// In case the glasses stay silent while their camera is running: switch it off for the answer
+    var stopCameraForAnswer: Bool = false
 
     // Secrets are stored in the Keychain, not in UserDefaults
     var channelToken: String = ""
@@ -84,7 +86,7 @@ struct ClaudeConfig: Codable, Equatable {
         case gatewayHost, remoteHost, gatewayPort, connectionMode, videoFrameInterval, videoJPEGQuality
         case speechPauseThreshold, elevenLabsVoiceId, speechLanguage, autoListen, wakeWordEnabled
         case directModel, directFallback, webSearchEnabled, memoryEnabled, listenWhenLocked, keepScreenOn
-        case glassesGestures, lookInterval, answerWithoutWakeWord, alwaysSendFrame
+        case glassesGestures, lookInterval, answerWithoutWakeWord, stopCameraForAnswer, alwaysSendFrame
     }
 
     var isConfigured: Bool { baseURL != nil && !channelToken.isEmpty }
@@ -179,5 +181,6 @@ extension ClaudeConfig {
         glassesGestures = try c.decodeIfPresent(Bool.self, forKey: .glassesGestures) ?? defaults.glassesGestures
         lookInterval = try c.decodeIfPresent(TimeInterval.self, forKey: .lookInterval) ?? defaults.lookInterval
         answerWithoutWakeWord = try c.decodeIfPresent(Bool.self, forKey: .answerWithoutWakeWord) ?? defaults.answerWithoutWakeWord
+        stopCameraForAnswer = try c.decodeIfPresent(Bool.self, forKey: .stopCameraForAnswer) ?? defaults.stopCameraForAnswer
     }
 }
