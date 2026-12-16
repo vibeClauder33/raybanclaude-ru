@@ -34,7 +34,11 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     @Published private(set) var latestFrame: Data?
     @Published private(set) var latestImage: UIImage?
     @Published private(set) var isRunning: Bool = false
-    @Published private(set) var connectionStatus: FrameSourceStatus = .disconnected
+    @Published private(set) var connectionStatus: FrameSourceStatus = .disconnected {
+        didSet { if connectionStatus != oldValue { onDiagnostic?("status: \(connectionStatus.label)") } }
+    }
+    /// What happens between app and glasses – goes into a log file on the PC
+    var onDiagnostic: ((String) -> Void)?
     @Published private(set) var frameCount: Int = 0
     let sourceType: FrameSourceType = .rayBan
 
@@ -138,15 +142,18 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private let hfpSettleDelay: UInt64 = 2_000_000_000       // 2 s according to the Meta docs
     private let photoTimeout: UInt64 = 12_000_000_000         // 12 s
     /// How long the camera stays on after a photo (for quick follow-up questions), then it switches off
-    private let cameraKeepAlive: UInt64 = 15_000_000_000      // 15 s
+    /// Long, because the glasses play their own sound at every camera start
+    private let cameraKeepAlive: UInt64 = 180_000_000_000     // 3 min
     /// Wait at most this long for a running stream
-    private let streamReadyTimeout: TimeInterval = 15
+    private let streamReadyTimeout: TimeInterval = 25
     /// Camera restart on the running session – then fall back: rebuild the session
-    private let cameraRestartTimeout: TimeInterval = 8
+    private let cameraRestartTimeout: TimeInterval = 12
     /// Let the exposure settle after the camera starts: at least this long …
     private let exposureSettleTime: TimeInterval = 1.5
     /// … and while the video is still black, at most this long
     private let exposureSettleLimit: TimeInterval = 5
+    /// The first video frame usually takes 2–4 s, on a busy connection much longer
+    private let firstFrameLimit: TimeInterval = 18
     /// Only a video frame this fresh may replace a photo
     private let frameMaxAge: TimeInterval = 3
     /// Camera supervisor: check interval, longest pause after failures, give up on a start that hangs
@@ -177,8 +184,9 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     private var wearables: any WearablesInterface { Wearables.shared }
 
-    /// Session stays open after the photo (for gestures) – otherwise it ends with the camera
-    private var keepsSession: Bool { gesturesEnabled && deviceSession != nil }
+    /// The session stays open as long as the glasses are selected. Opening and closing it for every question
+    /// while the microphone (HFP) is on can lock the glasses up until they are switched off (Meta issue #292).
+    private var keepsSession: Bool { isArmed && deviceSession != nil }
 
     /// Status without a running camera
     private var restingStatus: FrameSourceStatus { sessionPaused ? .error(Self.pausedMessage) : .standby }
@@ -316,7 +324,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private func waitForExposure() async {
         while isRunning, let since = streamingSince {
             let elapsed = Date().timeIntervalSince(since)
-            if elapsed >= exposureSettleLimit { return }
+            if elapsed >= (latestFrame == nil ? firstFrameLimit : exposureSettleLimit) { return }
             if elapsed >= exposureSettleTime, let frame = freshFrame, !Self.isNearlyBlack(frame) { return }
             try? await Task.sleep(nanoseconds: pollInterval)
         }
@@ -433,6 +441,8 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     private func takePhoto() async -> Data? {
         guard let stream = camera?.stream, stream.state == .streaming else { return freshFrame }
+        // With the glasses' microphone on, still photos often never arrive, the video does (Meta issue #260)
+        if AudioSessionManager.shared.isBluetoothInputActive, let frame = freshFrame { return frame }
         photoWaiter?.resume(returning: nil)
         photoWaiter = nil
         photoRequest += 1
@@ -554,6 +564,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             }
             session = try wearables.createSession(deviceSelector: SpecificDeviceSelector(device: identifier))
         } catch {
+            onDiagnostic?("createSession error: \(error)")
             connectionStatus = .error(describe(error))
             return nil
         }
@@ -565,6 +576,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         do {
             try session.start()
         } catch {
+            onDiagnostic?("session.start error: \(error)")
             teardown(status: .error(describe(error)))
             await handleUpdateRequirement(error)
             return nil
@@ -610,6 +622,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             }
             cam = created
         } catch {
+            onDiagnostic?("addCamera error: \(error)")
             failCamera(describe(error))
             return
         }
@@ -639,13 +652,19 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
         stream.videoFramePublisher.listen { [weak self, gate] frame in
             // Conversion off the main thread, only the result goes to the UI
-            guard let image = frame.makeUIImage() else { return }
+            guard let image = frame.makeUIImage() else {
+                Task { @MainActor [weak self] in self?.noteUnreadableFrame() }
+                return
+            }
             let jpeg = gate.jpegIfDue(image)
             Task { @MainActor [weak self] in
                 guard let self, self.camera === cam else { return }
                 self.latestImage = image
                 self.frameCount += 1
                 if let jpeg {
+                    if self.latestFrame == nil {
+                        self.onDiagnostic?("first video frame: \(Int(image.size.width))x\(Int(image.size.height)), \(jpeg.count) bytes")
+                    }
                     self.latestFrame = jpeg
                     self.latestFrameDate = Date()
                 }
@@ -668,7 +687,17 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         }.store(in: streamTokens)
     }
 
+    private var unreadableFrames = 0
+
+    private func noteUnreadableFrame() {
+        unreadableFrames += 1
+        if unreadableFrames == 1 || unreadableFrames % 100 == 0 {
+            onDiagnostic?("video frames that cannot be decoded: \(unreadableFrames)")
+        }
+    }
+
     private func handle(state: StreamState) {
+        onDiagnostic?("stream: \(state)")
         switch state {
         case .streaming:
             if !isRunning { streamingSince = Date() }
@@ -699,6 +728,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             return // Stream keeps running
         }
         let message = describe(error)
+        onDiagnostic?("stream error: \(error)")
         print("[Glasses] Error: \(message)")
         failCamera(message)
     }
@@ -805,6 +835,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     private func handle(sessionState state: DeviceSessionState, of session: DeviceSession) {
         guard deviceSession === session else { return } // old session
+        onDiagnostic?("session: \(state)")
         switch state {
         case .paused:
             sessionPaused = true

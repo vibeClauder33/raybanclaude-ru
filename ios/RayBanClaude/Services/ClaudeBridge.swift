@@ -421,6 +421,12 @@ final class ClaudeBridge: NSObject, ObservableObject {
         try await sendJSON(["type": "memory_sync", "items": enabled ? items : [], "enabled": enabled])
     }
 
+    /// Line for the glasses log on the PC
+    func sendDiagnostic(_ text: String) async throws {
+        guard state == .connected, config.connectionMode == .channel else { throw BridgeError.notConnected }
+        try await sendJSON(["type": "diag", "text": text])
+    }
+
     // MARK: Live modes
 
     func sendLiveStart() async throws {

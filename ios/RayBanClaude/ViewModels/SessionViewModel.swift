@@ -64,6 +64,10 @@ final class SessionViewModel: ObservableObject {
     private var waitingReplies: [ClaudeBridge.Reply] = []
     private let maxWaitingReplies = 4
 
+    private var waitingDiagnostics: [String] = []
+    /// Not yet confirmed by the PC – sent once more if the connection turns out to be dead
+    private var unconfirmed: ClaudeBridge.Outgoing?
+
     /// Pairing from QR code – waiting for confirmation
     @Published var pendingPairing: PairingRequest?
     /// Tool approval from Claude Code – waiting for Allow/Deny
@@ -194,6 +198,8 @@ final class SessionViewModel: ObservableObject {
             }
             .store(in: &cancellables)
 
+        rayBanManager.onDiagnostic = { [weak self] text in self?.logDiagnostic(text) }
+
         // Touchpad and capture button of the glasses (like Meta AI)
         rayBanManager.onGesture = { [weak self] gesture in self?.handleGlassesGesture(gesture) }
 
@@ -232,6 +238,22 @@ final class SessionViewModel: ObservableObject {
         NotificationCenter.default.publisher(for: .audioInterruptionEnded)
             .sink { [weak self] _ in self?.goIdle() }
             .store(in: &cancellables)
+    }
+
+    private func logDiagnostic(_ text: String) {
+        let time = Date().formatted(.dateTime.hour().minute().second())
+        waitingDiagnostics.append("\(time) \(text)")
+        if waitingDiagnostics.count > 80 { waitingDiagnostics.removeFirst() }
+        guard isConnected else { return }
+        let lines = waitingDiagnostics
+        waitingDiagnostics = []
+        Task {
+            do {
+                try await bridge.sendDiagnostic(lines.joined(separator: "\n"))
+            } catch {
+                waitingDiagnostics.insert(contentsOf: lines, at: 0)
+            }
+        }
     }
 
     private func bridgeStateChanged(_ bridgeState: ClaudeBridge.ConnectionState) {
@@ -275,6 +297,7 @@ final class SessionViewModel: ObservableObject {
         bridge.onAck = { [weak self] id in
             guard let self, let index = self.transcript.firstIndex(where: { $0.id == id }) else { return }
             self.transcript[index].delivered = true
+            if self.unconfirmed?.id == id { self.unconfirmed = nil }
             self.armWatchdog(replyTimeout: true)
         }
         bridge.onCaptureRequest = { [weak self] id, reason in
@@ -794,8 +817,10 @@ final class SessionViewModel: ObservableObject {
         } else if viaChannel {
             do {
                 armWatchdog(replyTimeout: false)
-                try await bridge.send(.init(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode,
-                                            image: image, frames: shot?.frames ?? 1))
+                let message = ClaudeBridge.Outgoing(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode,
+                                                    image: image, frames: shot?.frames ?? 1)
+                unconfirmed = message
+                try await bridge.send(message)
             } catch {
                 errorMessage = error.localizedDescription
                 finishProcessing()
@@ -808,6 +833,8 @@ final class SessionViewModel: ObservableObject {
     /// Should the camera image go along with this sentence?
     private func wantsImage(_ text: String) -> Bool {
         if ListenLanguage.isWrapped(text) { return false }
+        // "Да", "нет, спасибо" – an answer to Claude, nothing to look at
+        if LiveCommand.words(text).count <= 2, Self.interpretYesNo(text) != nil { return false }
         if VisionIntent.needsImage(text) || VisionIntent.needsMotion(text) { return true }
         return config.alwaysSendFrame && !VisionIntent.isPlainCommand(text)
     }
@@ -835,40 +862,18 @@ final class SessionViewModel: ObservableObject {
         let photo = await takePhoto()
         if photo == nil {
             notice = activeFrameSource == .rayBan
-                ? "Очки не смогли сделать фото – спрашиваю без картинки"
+                ? "Нет картинки с очков: \(rayBanManager.connectionStatus.label)"
                 : "Нет картинки с камеры – спрашиваю без неё"
         }
         return photo
     }
 
-    /// Take a fresh photo and remember it as "the photo from just now". Glasses first – if they can't right now,
-    /// the iPhone camera steps in (if the app is open).
+    /// Take a fresh photo and remember it as "the photo from just now".
     private func takePhoto() async -> Data? {
-        var captured = await activeSource.capturePhoto()
-        if captured == nil, activeFrameSource == .rayBan, let fallback = await iPhoneFallbackPhoto() {
-            notice = "Очки не готовы – снимаю камерой iPhone"
-            captured = fallback
-        }
-        guard let photo = captured else { return nil }
+        // Never the iPhone camera instead of the glasses: the phone is in a pocket or face down on a table
+        guard let photo = await activeSource.capturePhoto() else { return nil }
         lastPhoto = (photo, Date())
         transcript.append(TranscriptMessage(role: .system, text: "📸 Фото отправлено Claude"))
-        return photo
-    }
-
-    /// Fallback photo with the iPhone camera (only when the app is in the foreground – otherwise iOS blocks the camera)
-    private func iPhoneFallbackPhoto() async -> Data? {
-        guard UIApplication.shared.applicationState == .active else { return nil }
-        let wasRunning = cameraManager.isRunning
-        if !wasRunning {
-            guard (try? cameraManager.start()) != nil else { return nil }
-            // Let the camera start up and expose briefly (max. 2 s)
-            for _ in 0..<20 where !cameraManager.isRunning {
-                try? await Task.sleep(nanoseconds: 100_000_000)
-            }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-        }
-        let photo = await cameraManager.capturePhoto()
-        if !wasRunning { cameraManager.stop() }
         return photo
     }
 
@@ -999,10 +1004,40 @@ final class SessionViewModel: ObservableObject {
         watchdog = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled, let self, self.isProcessing else { return }
+            if !replyTimeout, let message = self.unconfirmed {
+                self.unconfirmed = nil // only one more attempt
+                Task { await self.resend(message) }
+                return
+            }
             self.errorMessage = replyTimeout
                 ? "Claude не ответил – открыто ли окно RayBan Claude на ПК?"
                 : "Сообщение не дошло – запущен ли RayBan Claude на ПК?"
             self.finishProcessing()
+        }
+    }
+
+    /// The connection looked open but nothing arrived (changed network, sleeping Wi-Fi): connect again and repeat.
+    /// The PC recognizes the id, so the question is never asked twice.
+    private func resend(_ message: ClaudeBridge.Outgoing) async {
+        notice = "Связь замерла – отправляю вопрос ещё раз"
+        bridge.disconnect()
+        await bridge.connect()
+        for _ in 0..<150 where !isConnected {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard isConnected else {
+            errorMessage = "Нет связи с ПК – вопрос не отправлен"
+            finishProcessing()
+            return
+        }
+        isProcessing = true
+        processingRoute = .pc
+        armWatchdog(replyTimeout: false)
+        do {
+            try await bridge.send(message)
+        } catch {
+            errorMessage = error.localizedDescription
+            finishProcessing()
         }
     }
 

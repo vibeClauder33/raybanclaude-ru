@@ -17,7 +17,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import type { CallToolResult, Notification } from '@modelcontextprotocol/sdk/types.js'
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync,
+  appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'fs'
 import { platform } from 'os'
 import { basename, extname, join, sep } from 'path'
@@ -45,6 +45,7 @@ import type { PhoneActionPayload } from './lib/phone-actions.ts'
 const INBOX_DIR = join(STATE_DIR, 'inbox')    // Images from the phone/glasses
 const OUTBOX_DIR = join(STATE_DIR, 'outbox')  // TTS audio and attachments from Claude
 const SHARE_DIR = join(STATE_DIR, 'share')    // The only folder (besides INBOX_DIR) Claude may send files from
+const GLASSES_LOG = join(STATE_DIR, 'glasses.log') // What the glasses report, for troubleshooting – no pictures, no speech
 const ENV_FILE = join(STATE_DIR, '.env')
 const TOKEN_FILE = join(STATE_DIR, '.channel-token')
 const PLATFORM = platform()
@@ -1009,6 +1010,12 @@ const WS_HANDLERS: Readonly<Record<string, WsHandler>> = {
     setMemory(memory.enabled ? cleanMemoryItems(m.items) : [], false)
     log(`🧠 Memory from the app: ${memory.enabled ? `${memory.items.length} entries` : 'switched off'}`)
     applyQueuedMemory()
+  },
+  diag: (_ws, m) => {
+    const text = cleanText(m.text, C.MAX_DIAG_CHARS)
+    if (!text) return
+    if (existsSync(GLASSES_LOG) && statSync(GLASSES_LOG).size > C.MAX_DIAG_FILE_BYTES) unlinkSync(GLASSES_LOG)
+    appendFileSync(GLASSES_LOG, `${text}\n`)
   },
   live_start: (ws) => {
     heard.lines = []

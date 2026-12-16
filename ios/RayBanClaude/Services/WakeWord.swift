@@ -74,7 +74,7 @@ final class Chime {
     func play() {
         do {
             let player = try AVAudioPlayer(data: wav)
-            player.volume = 0.7
+            player.volume = 0.25
             player.play()
             self.player = player
         } catch {
