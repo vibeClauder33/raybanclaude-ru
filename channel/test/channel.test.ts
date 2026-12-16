@@ -10,6 +10,7 @@ import { join } from 'path'
 import type { Subprocess } from 'bun'
 
 const TEST_PORT = 18797
+const MAX_INSTRUCTION_CHARS = 4096
 const BASE = `http://127.0.0.1:${TEST_PORT}`
 const WAIT_MS = 5000
 const POLL_MS = 50
@@ -105,7 +106,9 @@ beforeAll(async () => {
     env: testEnv,
   })
   void readStdout()
-  await rpc('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'test', version: '1' } })
+  const hello = await rpc('initialize', { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'test', version: '1' } })
+  // Claude Code cuts longer instructions off
+  expect(String(hello.instructions).length).toBeLessThan(MAX_INSTRUCTION_CHARS)
   send({ method: 'notifications/initialized' })
   await waitForHealth()
 })
