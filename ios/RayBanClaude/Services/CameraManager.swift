@@ -43,6 +43,15 @@ final class CameraManager: NSObject, ObservableObject, FrameSource {
     private nonisolated let processor = FrameProcessor()
     private var isConfigured = false
 
+    /// The last few seconds – for questions about movement ("что происходит?")
+    private var recentFrames: [(date: Date, jpeg: Data)] = []
+    private let sheetFrameCount = 4
+    private let sheetSpacing: TimeInterval = 0.9
+    private let sheetMaxAge: TimeInterval = 12
+    /// An older frame no longer shows what the user is seeing (e.g. iPhone was locked in the meantime)
+    private let frameMaxAge: TimeInterval = 6
+    private var latestFrameDate: Date = .distantPast
+
     private var lastCodeValue: String?
     private var lastCodeTime: Date = .distantPast
     private let codeDebounceInterval: TimeInterval = 3.0
@@ -66,7 +75,7 @@ final class CameraManager: NSObject, ObservableObject, FrameSource {
             let running = captureSession.isRunning
             Task { @MainActor [weak self] in
                 self?.isRunning = running
-                self?.connectionStatus = running ? .connected : .error("Camera could not start")
+                self?.connectionStatus = running ? .connected : .error("Камера не запустилась")
             }
         }
     }
@@ -80,13 +89,46 @@ final class CameraManager: NSObject, ObservableObject, FrameSource {
         connectionStatus = .disconnected
     }
 
+    /// Only a current frame – a stale one used to be sent as if it were the present
     func consumeFrame() -> Data? {
-        latestFrame
+        guard isRunning, Date().timeIntervalSince(latestFrameDate) < frameMaxAge else { return nil }
+        return latestFrame
+    }
+
+    private func remember(_ jpeg: Data) {
+        let now = Date()
+        latestFrame = jpeg
+        latestFrameDate = now
+        frameCount += 1
+        if let last = recentFrames.last, now.timeIntervalSince(last.date) < sheetSpacing { return }
+        recentFrames.append((now, jpeg))
+        if recentFrames.count > sheetFrameCount { recentFrames.removeFirst() }
+    }
+
+    /// The last four moments as one 2×2 image, oldest at the top left – costs no more than a single photo
+    func contactSheet() -> (data: Data, frames: Int)? {
+        let now = Date()
+        let images = recentFrames
+            .filter { now.timeIntervalSince($0.date) < sheetMaxAge }
+            .compactMap { UIImage(data: $0.jpeg) }
+        guard isRunning, images.count == sheetFrameCount, consumeFrame() != nil else { return nil }
+        let cell = CGSize(width: 720, height: 1280)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: cell.width * 2, height: cell.height * 2), format: format)
+        let data = renderer.jpegData(withCompressionQuality: 0.8) { _ in
+            for (index, image) in images.enumerated() {
+                let origin = CGPoint(x: CGFloat(index % 2) * cell.width, y: CGFloat(index / 2) * cell.height)
+                image.draw(in: CGRect(origin: origin, size: cell))
+            }
+        }
+        return (data, images.count)
     }
 
     func capturePhoto() async -> Data? {
-        guard isRunning else { return latestFrame }
-        return await processor.nextFrame(quality: 0.92) ?? latestFrame
+        guard isRunning else { return nil }
+        return await processor.nextFrame(quality: 0.92) ?? consumeFrame()
     }
 
     /// The iPhone camera runs as a viewfinder anyway while the app is open
@@ -121,8 +163,7 @@ final class CameraManager: NSObject, ObservableObject, FrameSource {
         videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         processor.onFrame = { [weak self] jpeg in
             Task { @MainActor [weak self] in
-                self?.latestFrame = jpeg
-                self?.frameCount += 1
+                self?.remember(jpeg)
             }
         }
         videoOutput.setSampleBufferDelegate(processor, queue: processor.queue)
@@ -180,7 +221,8 @@ final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private var frameInterval: TimeInterval = 1.0
     private var jpegQuality: CGFloat = 0.85
     private var lastCapture: Date = .distantPast
-    private var waiter: (quality: CGFloat, continuation: CheckedContinuation<Data?, Never>)?
+    private var waiter: (id: Int, quality: CGFloat, continuation: CheckedContinuation<Data?, Never>)?
+    private var waiterId = 0
 
     func update(frameInterval: TimeInterval, jpegQuality: CGFloat) {
         lock.lock(); defer { lock.unlock() }
@@ -193,16 +235,22 @@ final class FrameProcessor: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         await withCheckedContinuation { continuation in
             lock.lock()
             waiter?.continuation.resume(returning: nil)
-            waiter = (quality, continuation)
+            waiterId += 1
+            let id = waiterId
+            waiter = (id, quality, continuation)
             lock.unlock()
             queue.asyncAfter(deadline: .now() + 2) { [weak self] in
-                self?.finishWaiter(with: nil)
+                self?.finishWaiter(with: nil, onlyId: id) // must not cancel a later photo
             }
         }
     }
 
-    private func finishWaiter(with data: Data?) {
+    private func finishWaiter(with data: Data?, onlyId: Int? = nil) {
         lock.lock()
+        if let onlyId, waiter?.id != onlyId {
+            lock.unlock()
+            return
+        }
         let pending = waiter
         waiter = nil
         lock.unlock()
@@ -232,7 +280,7 @@ enum CameraError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noCameraAvailable: return "No camera available"
+        case .noCameraAvailable: return "Камера недоступна"
         }
     }
 }

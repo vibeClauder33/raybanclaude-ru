@@ -13,7 +13,11 @@ enum WakeWord {
     }
 
     /// Word sequences (already normalized: lowercase, no accents)
-    static let phrases: [[String]] = [
+    private static let rawPhrases: [[String]] = [
+        ["эй", "клод"], ["эй", "клот"], ["эй", "клоуд"], ["эй", "клауд"], ["эй", "клода"], ["эй", "код"], ["эй", "claude"], ["эй", "cloud"],
+        ["хей", "клод"], ["хэй", "клод"], ["ей", "клод"], ["привет", "клод"], ["окей", "клод"], ["слушай", "клод"],
+        ["привет", "claude"], ["окей", "claude"], ["слушай", "claude"],
+        ["клоди"], ["клауди"], ["джарвис"], ["jarvis"],
         ["hey", "claude"], ["hey", "cloud"], ["hey", "claud"], ["hey", "klaud"], ["hey", "clod"], ["hey", "klod"],
         ["hey", "claudi"], ["hey", "klaudi"],
         ["oye", "claude"], ["oye", "claud"], ["oye", "clod"], ["oye", "claudi"], ["ey", "claude"], ["ei", "claude"], ["hola", "claude"],
@@ -21,11 +25,14 @@ enum WakeWord {
         ["claudi"], ["klaudi"], ["claudie"], ["klaudie"], ["clodi"], ["glaudi"],
     ]
 
+    /// Normalized the same way as the recognized text ("й" loses its breve when diacritics are folded)
+    static let phrases: [[String]] = rawPhrases.map { $0.map(normalize) }
+
     /// Helps the speech recognizer spell these words correctly
-    static let contextualStrings = ["Hey Claude", "Oye Claude", "Claude", "Claudi"]
+    static let contextualStrings = ["Эй, Клод", "Клод", "Клоди", "Джарвис", "Hey Claude", "Claude"]
 
     /// Display text in the app
-    static let displayName = "“Hey Claude”, “Oye Claude” or “Claudi”"
+    static let displayName = "«Эй, Клод» или «Джарвис»"
 
     static func normalize(_ word: String) -> String {
         word.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US")).lowercased()

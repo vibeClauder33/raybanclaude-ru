@@ -5,12 +5,12 @@ import UIKit
 import MWDATCore
 
 enum SessionState: String {
-    case disconnected = "Disconnected"
-    case idle = "Ready"
-    case standby = "Say \"Hey Claude\""
-    case listening = "Listening"
-    case thinking = "Thinking"
-    case speaking = "Speaking"
+    case disconnected = "Нет связи"
+    case idle = "Готов"
+    case standby = "Скажите «Эй, Клод»"
+    case listening = "Слушаю"
+    case thinking = "Думаю"
+    case speaking = "Говорю"
 }
 
 /// Which route a question is currently taking to Claude
@@ -77,19 +77,22 @@ final class SessionViewModel: ObservableObject {
     private var lastPhoto: (data: Data, date: Date)?
     /// For this long the last photo still counts as "the photo from just now"
     private let lastPhotoValidity: TimeInterval = 120
+    /// Someone else is speaking: the next utterance is recognized in this language and translated
+    private var foreignListening: ListenLanguage?
+    private let foreignListenTimeout: TimeInterval = 15
     /// Route of the question currently being processed
     private var processingRoute: Route = .none
 
     /// Without a delivery confirmation, a message counts as lost after this time
     private let ackTimeout: UInt64 = 10_000_000_000
-    /// Without a reply from Claude, "Thinking" ends after this time
+    /// Without a reply from Claude, "Думаю" ends after this time
     private let replyTimeout: UInt64 = 180_000_000_000
     /// After a reply, wait this long for a follow-up, then go back to the wake word
     private let followUpTimeout: TimeInterval = 8
     /// After the double tap, wait this long for the question (as after "Hey Claude")
     private let gestureListenTimeout: TimeInterval = 7
     /// Question for the capture button – `VisionIntent` recognizes from it that a photo is needed
-    static let gesturePhotoQuestion = "What do you see?"
+    static let gesturePhotoQuestion = "Что ты видишь?"
 
     init(config: ClaudeConfig = ClaudeConfig.load()) {
         self.config = config
@@ -114,7 +117,7 @@ final class SessionViewModel: ObservableObject {
         activeFrameSource = .rayBan
         isConnected = true
         frameSourceStatus = .connected
-        modeManager.setActiveMode(VisionMode.hvac)
+        modeManager.setActiveMode(VisionMode.general)
         transcript = [
             TranscriptMessage(role: .user, text: "How old is the boiler and what does F28 mean?"),
             TranscriptMessage(role: .assistant, text: "A Thermavia CondensPro 24 from 2014, so a good twelve years old. F28 means: ignition failed – first check whether the gas valve is open."),
@@ -193,7 +196,7 @@ final class SessionViewModel: ObservableObject {
                 guard let self else { return }
                 self.currentTranscription = text
                 // Wake the camera while the question is still being spoken ("What does it say on the …") – saves waiting time
-                if self.speechManager.listenMode == .command, VisionIntent.needsImage(text) {
+                if self.speechManager.listenMode == .command, self.foreignListening == nil, text.count > 8, self.wantsImage(text) {
                     self.activeSource.prepareCapture()
                 }
             }
@@ -225,7 +228,7 @@ final class SessionViewModel: ObservableObject {
             errorMessage = nil
         case .failed(let message):
             if route == .direct {
-                notice = "PC unreachable – asking directly"
+                notice = "ПК недоступен – спрашиваю напрямую"
             } else {
                 errorMessage = message
             }
@@ -279,7 +282,10 @@ final class SessionViewModel: ObservableObject {
 
     private func setupSpeechCallbacks() {
         speechManager.onSpeechPause = { [weak self] text in
-            Task { await self?.handleUserSpeech(text) }
+            guard let self else { return }
+            let message = self.foreignListening?.wrap(text) ?? text
+            self.foreignListening = nil
+            Task { await self.handleUserSpeech(message) }
         }
         speechManager.onVoiceNote = { [weak self] note in
             self?.transcript.append(TranscriptMessage(role: .system, text: "🔈 [build \(Self.buildNumber)] \(note)"))
@@ -315,7 +321,7 @@ final class SessionViewModel: ObservableObject {
         }
         phoneActions.onTimerFired = { [weak self] timer in
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            let text = timer.isAlarm ? "Alarm: \(timer.label)." : "Your timer \(timer.label) has finished."
+            let text = timer.isAlarm ? "Будильник: \(timer.label)." : "Таймер «\(timer.label)» закончился."
             self?.transcript.append(TranscriptMessage(role: .system, text: "⏱ \(text)"))
             self?.speak(text, audioPath: nil)
         }
@@ -331,7 +337,7 @@ final class SessionViewModel: ObservableObject {
     /// Can a question be asked right now (PC or direct)?
     var canTalk: Bool { route != .none }
 
-    /// Resting state without active recording: with wake word "Say Hey Claude", otherwise "Ready"
+    /// Resting state without active recording: with wake word "Say Hey Claude", otherwise "Готов"
     private var restingState: SessionState {
         guard canTalk else { return .disconnected }
         return config.wakeWordEnabled ? .standby : .idle
@@ -339,6 +345,7 @@ final class SessionViewModel: ObservableObject {
 
     /// Back to the resting state – with the wake word, the app listens for "Hey Claude" again.
     func goIdle() {
+        foreignListening = nil
         guard !speechManager.isSpeaking else { return }
         if canTalk && config.wakeWordEnabled {
             speechManager.enterStandby()
@@ -379,7 +386,7 @@ final class SessionViewModel: ObservableObject {
             if config.baseURL != nil, !config.channelToken.isEmpty {
                 await bridge.connect()
             } else if !config.hasDirectKey {
-                errorMessage = "Not paired yet – scan the QR code in the PC dashboard or set up \"No PC\" in Settings"
+                errorMessage = "Телефон ещё не связан с компьютером – отсканируйте QR-код с панели на ПК"
             }
         }
         if route == .direct { activateDirect() }
@@ -413,7 +420,7 @@ final class SessionViewModel: ObservableObject {
         guard URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
             .contains(where: { $0.name == "metaWearablesAction" }) == true else {
             if url.host == PairingRequest.urlHost {
-                errorMessage = "Invalid pairing code – generate a new one in the dashboard"
+                errorMessage = "Код связи неверный – создайте новый на панели ПК"
             }
             return
         }
@@ -437,8 +444,8 @@ final class SessionViewModel: ObservableObject {
         updated.connectionMode = .channel
         config = updated
         notice = pairing.remote == nil
-            ? "Paired with \(pairing.host)"
-            : "Paired – via Wi-Fi at home, via Tailscale when away"
+            ? "Подключено к \(pairing.host)"
+            : "Подключено: дома по сети, вне дома через Tailscale"
         Task { await connect() }
     }
 
@@ -478,7 +485,7 @@ final class SessionViewModel: ObservableObject {
 
     private func handleDetectedCode(_ code: DetectedCode) {
         if modeManager.activeMode.id == VisionMode.qrScanner.id {
-            Task { await sendText("I scanned a \(code.typeLabel) code: \(code.value). What is this?") }
+            Task { await sendText("Я отсканировал код \(code.typeLabel): \(code.value). Что это?") }
             return
         }
         codeToast = code
@@ -489,13 +496,13 @@ final class SessionViewModel: ObservableObject {
 
     func sendCodeToChat(_ code: DetectedCode) {
         codeToast = nil
-        Task { await sendText("I scanned a \(code.typeLabel) code: \(code.value). What is this?") }
+        Task { await sendText("Я отсканировал код \(code.typeLabel): \(code.value). Что это?") }
     }
 
     func copyCodeToClipboard(_ code: DetectedCode) {
         UIPasteboard.general.string = code.value
         codeToast = nil
-        notice = "Copied"
+        notice = "Скопировано"
     }
 
     // MARK: - Speech
@@ -511,10 +518,26 @@ final class SessionViewModel: ObservableObject {
     }
 
     func startListening(noSpeechTimeout: TimeInterval? = nil) {
+        foreignListening = nil
         do {
             try speechManager.startListening(mode: .command, noSpeechTimeout: noSpeechTimeout)
             state = .listening
             errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+            goIdle()
+        }
+    }
+
+    /// "Послушай по-английски" – listen to another person once
+    private func startForeignListening(_ language: ListenLanguage) {
+        do {
+            try speechManager.startListening(mode: .command, noSpeechTimeout: foreignListenTimeout, language: language.code)
+            foreignListening = language
+            state = .listening
+            errorMessage = nil
+            notice = "Слушаю собеседника: \(language.name)"
+            Chime.shared.play()
         } catch {
             errorMessage = error.localizedDescription
             goIdle()
@@ -536,7 +559,7 @@ final class SessionViewModel: ObservableObject {
     private func handleGlassesGesture(_ gesture: GlassesGesture) {
         guard activeFrameSource == .rayBan else { return }
         guard canTalk else {
-            notice = "Not connected – pair with the PC or set up \"No PC\""
+            notice = "Нет связи – подключитесь к ПК через QR-код"
             return
         }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -574,15 +597,19 @@ final class SessionViewModel: ObservableObject {
             goIdle()
             return
         }
+        if canTalk, let language = ListenLanguage.requested(in: text) {
+            startForeignListening(language)
+            return
+        }
         guard !isProcessing else {
-            notice = "Claude is still answering – wait a moment"
+            notice = "Claude ещё отвечает – подождите немного"
             goIdle()
             return
         }
         // This used to be "guard isConnected" – that completely blocked the no-PC (direct) route
         let currentRoute = route
         guard currentRoute != .none else {
-            errorMessage = "Not connected – pair with the PC or set up \"No PC\""
+            errorMessage = "Нет связи – подключитесь к ПК через QR-код"
             return
         }
 
@@ -594,15 +621,16 @@ final class SessionViewModel: ObservableObject {
         processingRoute = currentRoute
         errorMessage = nil
         goIdle() // while Claude is thinking, the app keeps responding to "Hey Claude"
-        // Like Meta AI: photo only if the question needs one – otherwise the camera stays off
-        let image = VisionIntent.needsImage(text) ? await photoForQuestion() : nil
+        let shot = await imageForQuestion(text)
+        let image = shot?.data
 
         if currentRoute == .direct {
             await sendDirect(text: text, image: image)
         } else if viaChannel {
             do {
                 armWatchdog(replyTimeout: false)
-                try await bridge.send(.init(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode, image: image))
+                try await bridge.send(.init(id: id, text: text, source: activeFrameSource, mode: modeManager.activeMode,
+                                            image: image, frames: shot?.frames ?? 1))
             } catch {
                 errorMessage = error.localizedDescription
                 finishProcessing()
@@ -611,6 +639,27 @@ final class SessionViewModel: ObservableObject {
             await sendViaGateway(text: text, image: image)
         }
     }
+
+    /// Should the camera image go along with this sentence?
+    private func wantsImage(_ text: String) -> Bool {
+        if ListenLanguage.isWrapped(text) { return false }
+        if VisionIntent.needsImage(text) || VisionIntent.needsMotion(text) { return true }
+        return config.alwaysSendFrame && !VisionIntent.isPlainCommand(text)
+    }
+
+    /// Movement → the last four seconds as one image; otherwise the current frame.
+    private func imageForQuestion(_ text: String) async -> (data: Data, frames: Int)? {
+        guard wantsImage(text) else { return nil }
+        if activeFrameSource == .iPhone {
+            if VisionIntent.needsMotion(text), currentRouteIsPC, let sheet = cameraManager.contactSheet() { return sheet }
+            // Nothing asked about the image and no live picture (iPhone locked) → ask without waiting for the camera
+            if cameraManager.consumeFrame() == nil, !VisionIntent.needsImage(text) { return nil }
+        }
+        guard let photo = await photoForQuestion() else { return nil }
+        return (data: photo, frames: 1)
+    }
+
+    private var currentRouteIsPC: Bool { route == .pc }
 
     /// Photo for a question: iPhone viewfinder → current frame; glasses → briefly turn the camera on, take a photo, turn it off again
     private func photoForQuestion() async -> Data? {
@@ -621,8 +670,8 @@ final class SessionViewModel: ObservableObject {
         let photo = await takePhoto()
         if photo == nil {
             notice = activeFrameSource == .rayBan
-                ? "Glasses could not take a photo – asking without an image"
-                : "No camera image – asking without an image"
+                ? "Очки не смогли сделать фото – спрашиваю без картинки"
+                : "Нет картинки с камеры – спрашиваю без неё"
         }
         return photo
     }
@@ -632,12 +681,12 @@ final class SessionViewModel: ObservableObject {
     private func takePhoto() async -> Data? {
         var captured = await activeSource.capturePhoto()
         if captured == nil, activeFrameSource == .rayBan, let fallback = await iPhoneFallbackPhoto() {
-            notice = "Glasses not ready – photo with the iPhone camera"
+            notice = "Очки не готовы – снимаю камерой iPhone"
             captured = fallback
         }
         guard let photo = captured else { return nil }
         lastPhoto = (photo, Date())
-        transcript.append(TranscriptMessage(role: .system, text: "📸 Photo sent to Claude"))
+        transcript.append(TranscriptMessage(role: .system, text: "📸 Фото отправлено Claude"))
         return photo
     }
 
@@ -664,7 +713,7 @@ final class SessionViewModel: ObservableObject {
             let answer = try await directClient.ask(text, image: image, mode: modeManager.activeMode, config: config,
                                                     memory: config.memoryEnabled ? memory.texts : nil) { [weak self] name, input in
                 await self?.executeDirectTool(name: name, input: input)
-                    ?? DirectClaudeClient.ToolOutput(text: "App not available", isError: true)
+                    ?? DirectClaudeClient.ToolOutput(text: "Приложение недоступно", isError: true)
             }
             transcript.append(TranscriptMessage(role: .assistant, text: answer.text, toolCalls: answer.toolsUsed))
             finishProcessing()
@@ -705,14 +754,14 @@ final class SessionViewModel: ObservableObject {
                 return DirectClaudeClient.ToolOutput(text: "Nothing saved (empty or memory off)", isError: true)
             }
             directClient.acknowledgeMemory(memory.texts)
-            transcript.append(TranscriptMessage(role: .system, text: "🧠 Remembered: \(saved)"))
+            transcript.append(TranscriptMessage(role: .system, text: "🧠 Запомнил: \(saved)"))
             return DirectClaudeClient.ToolOutput(text: "Remembered – \(memory.items.count) entries in memory.")
         case "forget":
             let removed = memory.forget(matching: input["fact"] as? String ?? "")
-            guard !removed.isEmpty else { return DirectClaudeClient.ToolOutput(text: "Nothing is saved about that.") }
+            guard !removed.isEmpty else { return DirectClaudeClient.ToolOutput(text: "Об этом ничего не сохранено.") }
             directClient.acknowledgeMemory(memory.texts)
-            transcript.append(TranscriptMessage(role: .system, text: "🧠 Forgotten: \(removed.joined(separator: ", "))"))
-            return DirectClaudeClient.ToolOutput(text: "Deleted: \(removed.joined(separator: " | "))")
+            transcript.append(TranscriptMessage(role: .system, text: "🧠 Забыл: \(removed.joined(separator: ", "))"))
+            return DirectClaudeClient.ToolOutput(text: "Удалено: \(removed.joined(separator: " | "))")
         default:
             return DirectClaudeClient.ToolOutput(text: "Unknown tool \(name)", isError: true)
         }
@@ -742,9 +791,6 @@ final class SessionViewModel: ObservableObject {
     private func handleReply(_ reply: ClaudeBridge.Reply) {
         transcript.append(TranscriptMessage(id: reply.id, role: .assistant, text: reply.text, attachments: reply.attachments))
         finishProcessing()
-        if reply.audioPath == nil && reply.audioData == nil {
-            transcript.append(TranscriptMessage(role: .system, text: "🔈 [build \(Self.buildNumber)] The PC sent no voice audio – using the iPhone voice"))
-        }
         speak(reply.text, audioPath: reply.audioPath, audioData: reply.audioData)
     }
 
@@ -760,8 +806,8 @@ final class SessionViewModel: ObservableObject {
         } else if let audioPath, let request = bridge.fileRequest(audioPath) {
             speechManager.playRemoteAudio(request: request, fallbackText: text)
         } else {
-            if let audioPath {
-                transcript.append(TranscriptMessage(role: .system, text: "🔈 Could not build the voice audio address (\(audioPath)) – using the iPhone voice"))
+            if audioPath != nil {
+                transcript.append(TranscriptMessage(role: .system, text: "🔈 Голос с ПК недоступен – говорит iPhone"))
             }
             speechManager.speak(text)
         }
@@ -774,7 +820,7 @@ final class SessionViewModel: ObservableObject {
         if state == .thinking { state = restingState }
     }
 
-    /// The app used to get stuck on "Thinking" forever without a reply.
+    /// The app used to get stuck on "Думаю" forever without a reply.
     private func armWatchdog(replyTimeout: Bool) {
         watchdog?.cancel()
         let delay = replyTimeout ? self.replyTimeout : ackTimeout
@@ -782,8 +828,8 @@ final class SessionViewModel: ObservableObject {
             try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled, let self, self.isProcessing else { return }
             self.errorMessage = replyTimeout
-                ? "No reply from Claude – is Claude Code still running? Check the terminal for approvals."
-                : "Message did not arrive – is Claude Code running with the channel?"
+                ? "Claude не ответил – открыто ли окно RayBan Claude на ПК?"
+                : "Сообщение не дошло – запущен ли RayBan Claude на ПК?"
             self.finishProcessing()
         }
     }
@@ -791,14 +837,14 @@ final class SessionViewModel: ObservableObject {
     // MARK: - Photo on request (tool request_photo)
 
     private func handleCaptureRequest(id: String, reason: String?) async {
-        notice = "📸 Claude is taking a photo" + (reason.map { ": \($0)" } ?? "")
+        notice = "📸 Claude делает фото" + (reason.map { ": \($0)" } ?? "")
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         let photo = await takePhoto()
-        if photo == nil { notice = "Photo not possible – glasses ready?" }
+        if photo == nil { notice = "Фото не получилось – готова ли камера?" }
         do {
             // Reply even without a photo – otherwise Claude waits in vain
             try await bridge.send(.init(id: "photo-\(UUID().uuidString.prefix(8))",
-                                        text: photo == nil ? "(Photo not possible – camera not ready)" : "",
+                                        text: photo == nil ? "(Фото не получилось – камера не готова)" : "",
                                         source: activeFrameSource, mode: modeManager.activeMode, image: photo, inReplyTo: id))
         } catch {
             errorMessage = error.localizedDescription
@@ -827,7 +873,7 @@ final class SessionViewModel: ObservableObject {
 
     func dismissAction() {
         phoneActions.dismissConfirmation()
-        transcript.append(TranscriptMessage(role: .system, text: "⛔ Cancelled"))
+        transcript.append(TranscriptMessage(role: .system, text: "⛔ Отменено"))
     }
 
     // MARK: - Memory
@@ -850,10 +896,10 @@ final class SessionViewModel: ObservableObject {
         switch op {
         case "add":
             items.forEach { memory.add($0, notify: false) }
-            transcript.append(TranscriptMessage(role: .system, text: "🧠 Remembered: \(items.joined(separator: ", "))"))
+            transcript.append(TranscriptMessage(role: .system, text: "🧠 Запомнил: \(items.joined(separator: ", "))"))
         case "remove":
             memory.remove(texts: items, notify: false)
-            transcript.append(TranscriptMessage(role: .system, text: "🧠 Forgotten: \(items.joined(separator: ", "))"))
+            transcript.append(TranscriptMessage(role: .system, text: "🧠 Забыл: \(items.joined(separator: ", "))"))
         default:
             break
         }
@@ -865,7 +911,7 @@ final class SessionViewModel: ObservableObject {
         pendingPermission = request
         UINotificationFeedbackGenerator().notificationOccurred(.warning)
         // Hands-free: read the question aloud, then answer with "yes"/"no"
-        let question = "Claude wants to run \(request.toolName). \(request.description). Allow?"
+        let question = "Клод хочет выполнить \(request.toolName). \(request.description). Разрешить?"
         speak(question, audioPath: nil)
     }
 
@@ -879,8 +925,9 @@ final class SessionViewModel: ObservableObject {
         }
     }
 
-    private static let yesWords = ["ja", "jawohl", "jo", "erlauben", "erlaube", "okay", "ok", "klar", "mach", "yes", "gerne", "anrufen", "senden", "los", "yeah", "yep", "sure", "allow", "approve", "go", "call", "send", "please", "sí", "si", "dale", "claro", "listo", "permitir", "permito", "aprobar", "llamar", "enviar", "manda", "mandá", "vale", "adelante", "bueno"]
-    private static let noWords = ["nein", "nö", "ne", "nicht", "ablehnen", "lehne", "stopp", "stop", "no", "abbrechen", "nope", "deny", "reject", "cancel", "never", "nop", "nunca", "cancelar", "cancela", "cancelá", "rechazar", "rechaza", "detente", "basta"]
+    /// Deliberately short: words like "go" or "please" used to count as consent as well
+    private static let yesWords = ["да", "ага", "конечно", "давай", "звони", "позвони", "отправь", "отправляй", "подтверждаю", "хорошо", "ок", "окей", "yes", "ok", "okay"]
+    private static let noWords = ["нет", "не", "неа", "отмена", "отмени", "отменить", "стоп", "нельзя", "no", "stop", "cancel"]
 
     /// Read "yes"/"no" from a spoken answer (nil = unclear)
     static func interpretYesNo(_ text: String) -> Bool? {

@@ -9,6 +9,7 @@ enum VisionIntent {
     /// Whole words that imply an image (“sieh mal”, “lies vor”, “look”) – not “sieht” as in “Wie sieht das Wetter aus?” (“What's the weather like?”)
     private static let visualWords: Set<String> = [
         "sieh", "siehst", "seht", "lies", "liest", "bild", "bilder", "qr", "look", "see", "read",
+        "видишь", "видно", "вижу", "глянь", "взгляни", "текст", "надпись", "куар", "штука", "штуковина",
         "mira", "mirá", "mire", "mirame", "miren", "lee", "leé", "lea", "imagen", "imágenes",
     ]
 
@@ -19,6 +20,8 @@ enum VisionIntent {
         "schild", "etikett", "typenschild", "aufkleber", "zettel", "speisekarte", "menükarte", "verpackung",
         "display", "bildschirm", "barcode", "strichcode", "photo", "picture",
         "describe", "identif", "recogni", "camera", "snap", "label", "menu", "packag", "screen",
+        "посмотр", "смотр", "прочит", "прочт", "читай", "опиши", "распозна", "фото", "сфот", "картинк", "изображен",
+        "камер", "вывеск", "табличк", "этикет", "ценник", "меню", "упаковк", "экран", "штрихкод", "перевед", "перевест",
         "cámara", "camara", "etiquet", "letrero", "cartel", "menú", "pantalla", "envase", "código", "codigo",
         "identific", "reconoc", "descrip", "descríb",
     ]
@@ -28,6 +31,7 @@ enum VisionIntent {
         "das hier", "dies hier", "der hier", "die hier", "das da", "dieses ding", "dieses teil",
         "vor mir", "in meiner hand", "hier vorne", "was ich sehe", "was ich gerade sehe",
         "this one", "this thing", "in front of me", "in my hand", "what i see", "what i'm looking at",
+        "вот это", "вот эта", "вот этот", "это здесь", "передо мной", "впереди меня", "у меня в руке", "в руках", "что тут", "что здесь",
         "esto de acá", "esto de aca", "esto de aquí", "esto de aqui", "lo que veo", "delante de mí", "delante de mi",
         "frente a mí", "frente a mi", "en mi mano", "esto que tengo",
     ]
@@ -39,10 +43,35 @@ enum VisionIntent {
         "wie alt ist das", "ist das echt", "kann man das essen", "what is this", "what's this",
         "who is this", "what are these", "what does this say", "how much is this", "how much does this cost",
         "what color", "which model", "what kind of", "is this real", "can i eat this",
+        "что это", "кто это", "что за", "какого цвета", "какая модель", "сколько это стоит", "сколько стоит это", "как это работает",
         "qué es esto", "que es esto", "qué es eso", "que es eso", "qué son estos", "que son estos", "quién es este",
         "quien es este", "cuánto cuesta esto", "cuanto cuesta esto", "de qué color", "de que color", "qué modelo",
         "que modelo", "es real esto", "esto es real", "se puede comer esto", "qué tipo de", "que tipo de",
     ]
+
+    /// Questions about movement – several frames help here, not just one
+    private static let motionStems = [
+        "происход", "движет", "двига", "делает", "делают", "делаю", "меняет", "измени", "едет", "идет", "идёт", "бежит",
+        "летит", "мигает", "крутит", "вращает", "happening", "moving",
+    ]
+    private static let motionPhrases = ["только что", "правильно ли я"]
+
+    /// Pure commands that never need an image (saves battery, data and subscription limits)
+    private static let plainCommands = [
+        "таймер", "будильник", "разбуди", "напомни", "позвони", "набери", "запомни", "забудь", "отмени", "спасибо", "стоп",
+    ]
+
+    static func needsMotion(_ text: String) -> Bool {
+        let lowered = text.lowercased()
+        if motionPhrases.contains(where: { lowered.contains($0) }) { return true }
+        let words = lowered.components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
+        return words.contains { word in motionStems.contains { word.hasPrefix($0) } }
+    }
+
+    static func isPlainCommand(_ text: String) -> Bool {
+        let words = text.lowercased().components(separatedBy: CharacterSet.letters.inverted).filter { !$0.isEmpty }
+        return words.prefix(3).contains { word in plainCommands.contains { word.hasPrefix($0) } }
+    }
 
     static func needsImage(_ text: String) -> Bool {
         let lowered = text.lowercased()

@@ -103,29 +103,29 @@ final class PhoneActionHandler: NSObject, ObservableObject {
         switch action.kind {
         case .timer:
             guard let seconds = action.durationSeconds, seconds > 0 else { return ActionResult(ok: false, message: "Duration missing") }
-            return await schedule(label: action.label ?? "Timer", fireDate: Date().addingTimeInterval(TimeInterval(seconds)),
+            return await schedule(label: action.label ?? "Таймер", fireDate: Date().addingTimeInterval(TimeInterval(seconds)),
                                   trigger: UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(seconds), repeats: false),
                                   isAlarm: false)
         case .alarm:
             guard let next = Self.nextOccurrence(of: action.time) else {
                 return ActionResult(ok: false, message: "Time not understood")
             }
-            return await schedule(label: action.label ?? "Alarm", fireDate: next.date,
+            return await schedule(label: action.label ?? "Будильник", fireDate: next.date,
                                   trigger: UNCalendarNotificationTrigger(dateMatching: next.components, repeats: false),
                                   isAlarm: true)
         case .cancel_timer:
             return await cancelTimers(matching: action.label)
         case .call:
-            return await prepareContactAction(action, kind: .call, verb: "Call")
+            return await prepareContactAction(action, kind: .call, verb: "Позвонить")
         case .message:
             guard let text = action.text, !text.isEmpty else { return ActionResult(ok: false, message: "Message text missing") }
-            return await prepareContactAction(action, kind: .message(text: text), verb: "Message")
+            return await prepareContactAction(action, kind: .message(text: text), verb: "Написать")
         case .navigate:
             guard let destination = action.destination, !destination.isEmpty else {
                 return ActionResult(ok: false, message: "Destination missing")
             }
-            confirmation = ActionConfirmation(kind: .navigate, title: "Start route to “\(destination)”?",
-                                              options: [.init(label: "Start route", value: destination)])
+            confirmation = ActionConfirmation(kind: .navigate, title: "Построить маршрут: \(destination)?",
+                                              options: [.init(label: "Построить маршрут", value: destination)])
             return ActionResult(ok: true, message: "Confirmation shown on the iPhone: route to \(destination)")
         case .reminder:
             guard let text = action.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
@@ -144,7 +144,7 @@ final class PhoneActionHandler: NSObject, ObservableObject {
     private func addReminder(title: String, date: String?, time: String?) async -> ActionResult {
         let granted = (try? await eventStore.requestFullAccessToReminders()) ?? false
         guard granted else {
-            return ActionResult(ok: false, message: "No access to Reminders – allow it in iOS Settings for RayBan Claude")
+            return ActionResult(ok: false, message: "Нет доступа к Напоминаниям – разрешите в Настройках iPhone")
         }
         guard let list = eventStore.defaultCalendarForNewReminders() else {
             return ActionResult(ok: false, message: "No reminders list found")
@@ -161,7 +161,7 @@ final class PhoneActionHandler: NSObject, ObservableObject {
             try eventStore.save(reminder, commit: true)
         } catch {
             print("[Action] Reminder not saved: \(error.localizedDescription)")
-            return ActionResult(ok: false, message: "Reminder could not be saved")
+            return ActionResult(ok: false, message: "Не удалось сохранить напоминание")
         }
         let when = due.map { " for \(Self.dueFormatter.string(from: $0))" } ?? ""
         return ActionResult(ok: true, message: "Reminder “\(reminder.title ?? title)”\(when) saved")
@@ -183,8 +183,8 @@ final class PhoneActionHandler: NSObject, ObservableObject {
 
     private static let dueFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US")
-        f.dateFormat = "EEEE, MMMM d, HH:mm"
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "EEEE, d MMMM, HH:mm"
         return f
     }()
 
@@ -196,16 +196,16 @@ final class PhoneActionHandler: NSObject, ObservableObject {
         }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
-            return ActionResult(ok: false, message: "No access to Photos – allow it in iOS Settings for RayBan Claude")
+            return ActionResult(ok: false, message: "Нет доступа к Фото – разрешите в Настройках iPhone")
         }
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetCreationRequest.forAsset().addResource(with: .photo, data: data, options: nil)
             }
-            return ActionResult(ok: true, message: "Photo saved to the photo library")
+            return ActionResult(ok: true, message: "Фото сохранено в галерею")
         } catch {
             print("[Action] Photo not saved: \(error.localizedDescription)")
-            return ActionResult(ok: false, message: "Photo could not be saved")
+            return ActionResult(ok: false, message: "Не удалось сохранить фото")
         }
     }
 
@@ -219,18 +219,18 @@ final class PhoneActionHandler: NSObject, ObservableObject {
             return ActionResult(ok: false, message: error.localizedDescription)
         }
         guard let label = label?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty else {
-            return ActionResult(ok: true, message: "Current location: \(place)")
+            return ActionResult(ok: true, message: "Вы здесь: \(place)")
         }
         let stamp = Self.stampFormatter.string(from: Date())
         guard memory?.add("\(label): \(place) (\(stamp))") != nil else {
             return ActionResult(ok: true, message: "Location: \(place) – memory is off, not saved")
         }
-        return ActionResult(ok: true, message: "Remembered – \(label): \(place)")
+        return ActionResult(ok: true, message: "Запомнил – \(label): \(place)")
     }
 
     private static let stampFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US")
+        f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = "M/d, HH:mm"
         return f
     }()
@@ -244,7 +244,7 @@ final class PhoneActionHandler: NSObject, ObservableObject {
         if allowed {
             let content = UNMutableNotificationContent()
             content.title = isAlarm ? "⏰ \(label)" : "⏱ \(label)"
-            content.body = isAlarm ? "It is \(Self.timeFormatter.string(from: fireDate))." : "The timer has expired."
+            content.body = isAlarm ? "Сейчас \(Self.timeFormatter.string(from: fireDate))." : "Время вышло."
             content.sound = .default
             content.interruptionLevel = .timeSensitive
             do {
@@ -262,15 +262,15 @@ final class PhoneActionHandler: NSObject, ObservableObject {
         }
         timers.append(timer)
         timers.sort { $0.fireDate < $1.fireDate }
-        let when = isAlarm ? "at \(Self.timeFormatter.string(from: fireDate))" : Self.describe(duration: fireDate.timeIntervalSinceNow)
+        let when = isAlarm ? "на \(Self.timeFormatter.string(from: fireDate))" : Self.describe(duration: fireDate.timeIntervalSinceNow)
         let note = allowed ? "" : " (notifications are off – only rings while the app is open)"
-        return ActionResult(ok: true, message: "\(isAlarm ? "Alarm" : "Timer") “\(label)” set \(when)\(note)")
+        return ActionResult(ok: true, message: "\(isAlarm ? "Будильник" : "Таймер") «\(label)»: \(when)\(note)")
     }
 
     func cancelTimers(matching label: String?) async -> ActionResult {
         let query = label?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         let matching = timers.filter { query.isEmpty || $0.label.lowercased().contains(query) }
-        guard !matching.isEmpty else { return ActionResult(ok: false, message: "No matching timer is running") }
+        guard !matching.isEmpty else { return ActionResult(ok: false, message: "Такого таймера нет") }
         let ids = matching.map(\.id)
         center.removePendingNotificationRequests(withIdentifiers: ids)
         ids.forEach { fallbackTasks.removeValue(forKey: $0)?.cancel() }
@@ -312,16 +312,16 @@ final class PhoneActionHandler: NSObject, ObservableObject {
         let total = Int(duration.rounded())
         let hours = total / 3600, minutes = (total % 3600) / 60, seconds = total % 60
         let parts = [
-            hours > 0 ? "\(hours) hr" : nil,
-            minutes > 0 ? "\(minutes) min" : nil,
-            hours == 0 && seconds > 0 ? "\(seconds) sec" : nil,
+            hours > 0 ? "\(hours) ч" : nil,
+            minutes > 0 ? "\(minutes) мин" : nil,
+            hours == 0 && seconds > 0 ? "\(seconds) с" : nil,
         ].compactMap { $0 }
-        return "for " + (parts.isEmpty ? "0 sec" : parts.joined(separator: " "))
+        return "на " + (parts.isEmpty ? "0 с" : parts.joined(separator: " "))
     }
 
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US")
+        f.locale = Locale(identifier: "ru_RU")
         f.dateFormat = "HH:mm"
         return f
     }()
@@ -330,19 +330,19 @@ final class PhoneActionHandler: NSObject, ObservableObject {
 
     private func prepareContactAction(_ action: PhoneAction, kind: ActionConfirmation.Kind, verb: String) async -> ActionResult {
         if let number = action.number, !number.isEmpty {
-            confirmation = ActionConfirmation(kind: kind, title: "\(verb) \(number)?", options: [.init(label: number, value: number)])
+            confirmation = ActionConfirmation(kind: kind, title: "\(verb): \(number)?", options: [.init(label: number, value: number)])
             return ActionResult(ok: true, message: "Confirmation shown on the iPhone: \(verb) the given number")
         }
         guard let name = action.contact, !name.isEmpty else { return ActionResult(ok: false, message: "Contact missing") }
 
         let granted = (try? await contactStore.requestAccess(for: .contacts)) ?? false
         guard granted else {
-            return ActionResult(ok: false, message: "No access to Contacts – allow it in iOS Settings for RayBan Claude")
+            return ActionResult(ok: false, message: "Нет доступа к контактам – разрешите в Настройках iPhone")
         }
         let options = await Self.findNumbers(for: name, in: contactStore)
         guard !options.isEmpty else { return ActionResult(ok: false, message: "No contact “\(name)” with a phone number found") }
 
-        confirmation = ActionConfirmation(kind: kind, title: "\(verb) \(name)?", options: options)
+        confirmation = ActionConfirmation(kind: kind, title: "\(verb): \(name)?", options: options)
         // Only names and number type go to Claude – no phone numbers
         let summary = options.count == 1 ? options[0].label : "\(options.count) numbers to choose from"
         return ActionResult(ok: true, message: "Confirmation shown on the iPhone: \(verb) \(summary)")
@@ -360,7 +360,7 @@ final class PhoneActionHandler: NSObject, ObservableObject {
             return contacts.prefix(5).flatMap { contact -> [ActionConfirmation.Option] in
                 let display = CNContactFormatter.string(from: contact, style: .fullName) ?? contact.nickname
                 return contact.phoneNumbers.prefix(4).map { labeled in
-                    let kind = labeled.label.map { CNLabeledValue<NSString>.localizedString(forLabel: $0) } ?? "Phone"
+                    let kind = labeled.label.map { CNLabeledValue<NSString>.localizedString(forLabel: $0) } ?? "Телефон"
                     return ActionConfirmation.Option(label: "\(display) (\(kind))", value: labeled.value.stringValue)
                 }
             }

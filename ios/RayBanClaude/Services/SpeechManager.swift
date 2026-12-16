@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 import Speech
 import AVFoundation
 
@@ -134,6 +135,8 @@ final class SpeechManager: NSObject, ObservableObject {
     var wakeWordEnabled = false
 
     private var speechRecognizer: SFSpeechRecognizer?
+    /// Recognizer for another person's language (only for one utterance)
+    private var guestRecognizer: SFSpeechRecognizer?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     /// Recording runs continuously (also with the iPhone locked) – only the recognition switches.
@@ -217,19 +220,21 @@ final class SpeechManager: NSObject, ObservableObject {
     }
 
     /// - Parameter noSpeechTimeout: If no word comes within this time, listening ends (e.g. after an answer).
-    func startListening(mode: ListenMode = .command, noSpeechTimeout: TimeInterval? = nil) throws {
+    /// - Parameter language: Listen in another language just this once (to translate someone else).
+    func startListening(mode: ListenMode = .command, noSpeechTimeout: TimeInterval? = nil, language: String? = nil) throws {
         if isSpeaking { stopSpeaking() }
         stopListening()
 
-        guard let recognizer = speechRecognizer, recognizer.isAvailable else {
-            throw SpeechError.recognizerUnavailable(languageCode)
+        guestRecognizer = language.flatMap { SFSpeechRecognizer(locale: Locale(identifier: $0)) }
+        guard let recognizer = language == nil ? speechRecognizer : guestRecognizer, recognizer.isAvailable else {
+            throw SpeechError.recognizerUnavailable(language ?? languageCode)
         }
         try ensureEngineRunning()
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
-        request.contextualStrings = WakeWord.contextualStrings
+        if language == nil { request.contextualStrings = WakeWord.contextualStrings }
         if recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true // Privacy: speech does not leave the iPhone
         }
@@ -457,7 +462,7 @@ final class SpeechManager: NSObject, ObservableObject {
                 AudioDataPlayer.shared.play(data: data) { [weak self] in self?.finishSpeaking() }
             } catch {
                 print("[Speech] Audio from the PC could not be played (\(error.localizedDescription)) – iPhone voice")
-                onVoiceNote?("Voice audio from the PC failed (\(error.localizedDescription)) – using the iPhone voice")
+                onVoiceNote?("Голос с ПК не загрузился (\(error.localizedDescription)) – говорит iPhone")
                 guard isSpeaking else { return }
                 speakWithApple(fallbackText)
             }
@@ -479,9 +484,23 @@ final class SpeechManager: NSObject, ObservableObject {
     private func speakWithApple(_ text: String) {
         try? AudioSessionManager.shared.configureForVoiceChat()
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.bestVoice(for: languageCode)
+        utterance.voice = Self.bestVoice(for: voiceLanguage(for: text))
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         appleSynthesizer.speak(utterance)
+    }
+
+    /// A translated phrase ("как сказать по-английски …") is spoken by a voice of that language
+    private func voiceLanguage(for text: String) -> String {
+        let own = String(languageCode.prefix(2))
+        let hasCyrillic = text.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) }
+        if own == "ru" && hasCyrillic { return languageCode }
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        guard let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value > 0.6 else { return languageCode }
+        let code = String(best.key.rawValue.prefix(2))
+        guard code != own else { return languageCode }
+        if let known = ListenLanguage.all.first(where: { $0.code.hasPrefix(code) }) { return known.code }
+        return AVSpeechSynthesisVoice.speechVoices().first { $0.language.hasPrefix(code) }?.language ?? languageCode
     }
 
     /// Best installed voice for the language (Premium > Enhanced > Standard)
@@ -526,9 +545,9 @@ enum SpeechError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .recognizerUnavailable(let code):
-            return "Speech recognition for \(code) is not available – check the language in Settings"
+            return "Распознавание речи (\(code)) сейчас недоступно – проверьте интернет и язык в настройках"
         case .inputNotReady:
-            return "Microphone not ready yet – please tap again"
+            return "Микрофон ещё не готов – нажмите ещё раз"
         }
     }
 }

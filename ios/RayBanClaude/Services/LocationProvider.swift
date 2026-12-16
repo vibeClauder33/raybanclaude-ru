@@ -46,7 +46,7 @@ final class LocationProvider: NSObject {
 
     private static func address(for location: CLLocation) async -> String {
         let fallback = String(format: "%.5f, %.5f", location.coordinate.latitude, location.coordinate.longitude)
-        guard let mark = try? await CLGeocoder().reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "en_US")).first else {
+        guard let mark = try? await CLGeocoder().reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "ru_RU")).first else {
             return fallback
         }
         let street = [mark.thoroughfare, mark.subThoroughfare].compactMap { $0 }.joined(separator: " ")
@@ -83,8 +83,8 @@ enum LocationError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .denied: return "No access to location – allow it in iOS Settings for RayBan Claude"
-        case .unavailable: return "Location currently unavailable – briefly unlock the iPhone or try again later"
+        case .denied: return "Нет доступа к геопозиции – разрешите в Настройках iPhone"
+        case .unavailable: return "Геопозиция сейчас недоступна – разблокируйте iPhone или попробуйте позже"
         }
     }
 }

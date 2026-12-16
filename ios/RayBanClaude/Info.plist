@@ -17,36 +17,36 @@
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>de</string>
+	<string>ru</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>RayBan Claude needs the camera so Claude can see what you show it, and to detect QR codes.</string>
+	<string>Камера нужна, чтобы Claude видел то, что вы показываете, и для QR-кодов.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>RayBan Claude needs the microphone so you can talk to Claude by voice.</string>
+	<string>Микрофон нужен, чтобы говорить с Claude голосом.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>RayBan Claude converts your speech to text on the iPhone.</string>
+	<string>Речь превращается в текст, чтобы отправить вопрос Claude.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
-	<string>For “Remind me tomorrow at 9 to …”, RayBan Claude creates entries in your Reminders app.</string>
+	<string>Чтобы по вашей просьбе создавать напоминания.</string>
 	<key>NSRemindersUsageDescription</key>
-	<string>For “Remind me tomorrow at 9 to …”, RayBan Claude creates entries in your Reminders app.</string>
+	<string>Чтобы по вашей просьбе создавать напоминания.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>For “Take a photo”, RayBan Claude saves the glasses' photo to your photo library.</string>
+	<string>Чтобы по вашей просьбе сохранять фото в галерею.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>For “Where am I?” and “Remember where I parked”, RayBan Claude requests your location once – only on demand.</string>
+	<string>Чтобы по вашей просьбе сказать, где вы, или запомнить место.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>For “Call Mom” to work, RayBan Claude looks up the name in your contacts – on the iPhone only; numbers are never sent to Claude.</string>
+	<string>Чтобы найти контакт для звонка или сообщения.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>RayBan Claude connects to your PC on the local Wi-Fi and to your Ray-Ban Meta.</string>
+	<string>Для связи с вашим ПК в домашней сети и с очками.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_http._tcp</string>
 		<string>_bonjour._tcp</string>
 	</array>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>RayBan Claude uses Bluetooth to connect to the Ray-Ban Meta (camera, microphone, speaker).</string>
+	<string>Для связи с очками Ray-Ban Meta.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

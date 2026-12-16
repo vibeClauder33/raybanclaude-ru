@@ -5,7 +5,7 @@
 import {
   HEIC_BRAND_END, HEIC_BRAND_START, HTTP_PAYLOAD_TOO_LARGE, HTTP_UNSUPPORTED_MEDIA, JPEG_MAGIC_HEX,
   MAX_IMAGE_BYTES, MAX_IMAGE_MB, MAX_MODE_NAME_CHARS, MAX_PORT, MAX_TEXT_CHARS, MIN_IMAGE_HEADER_BYTES,
-  MIN_PORT, PNG_MAGIC_HEX,
+  MAX_FRAMES, MIN_PORT, PNG_MAGIC_HEX,
 } from './constants.ts'
 import { CONTROL_CHARS, HEIC_BRAND, MESSAGE_ID, MODE_NAME_DISALLOWED } from './patterns.ts'
 
@@ -38,6 +38,12 @@ export function cleanSource(raw: unknown): Source {
 
 export function cleanId(raw: unknown, fallback: () => string): string {
   return typeof raw === 'string' && MESSAGE_ID.test(raw) ? raw : fallback()
+}
+
+/** Number of frames in the contact sheet (1 = ordinary photo). */
+export function cleanFrames(raw: unknown): number {
+  const n = Number(raw)
+  return Number.isInteger(n) && n >= 1 && n <= MAX_FRAMES ? n : 1
 }
 
 export function isValidId(raw: unknown): raw is string {

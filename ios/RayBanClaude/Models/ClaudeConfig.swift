@@ -13,9 +13,9 @@ enum ConnectionMode: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .channel: return "PC: Claude Code (free)"
-        case .gateway: return "PC: Gateway (API-Key)"
-        case .direct: return "No PC (API key)"
+        case .channel: return "Через ПК (подписка Claude)"
+        case .gateway: return "ПК: шлюз (API-ключ)"
+        case .direct: return "Без ПК (API-ключ)"
         }
     }
 
@@ -38,6 +38,8 @@ struct ClaudeConfig: Codable, Equatable {
     var autoListen: Bool = true
     /// Wake word "Hey Claude" / "Claudi" – the app waits hands-free for you
     var wakeWordEnabled: Bool = true
+    /// Send the current camera image with every question (otherwise only when the question sounds visual)
+    var alwaysSendFrame: Bool = true
     /// No PC: model for the direct Claude API
     var directModel: String = DirectClaudeClient.defaultModel
     /// PC unreachable → automatically ask directly (only with an API key)
@@ -64,23 +66,21 @@ struct ClaudeConfig: Codable, Equatable {
 
     static let defaultPort = 18790
     static let supportedLanguages: [(code: String, name: String)] = [
-        ("de-DE", "Deutsch"), ("de-AT", "Deutsch (Österreich)"), ("de-CH", "Deutsch (Schweiz)"),
+        ("ru-RU", "Русский"), ("uk-UA", "Українська"), ("de-DE", "Deutsch"), ("de-AT", "Deutsch (Österreich)"), ("de-CH", "Deutsch (Schweiz)"),
         ("en-US", "English (US)"), ("en-GB", "English (UK)"), ("fr-FR", "French"),
         ("es-MX", "Spanish (Mexico)"), ("es-US", "Spanish (US)"), ("es-ES", "Spanish (Spain)"),("it-IT", "Italian"), ("tr-TR", "Turkish"), ("pl-PL", "Polish"),
     ]
 
     static var defaultLanguage: String {
-        let preferred = Locale.preferredLanguages.first ?? "en-US"
-        return supportedLanguages.first { preferred.hasPrefix($0.code) }?.code
-            ?? supportedLanguages.first { preferred.hasPrefix(String($0.code.prefix(2))) }?.code
-            ?? "en-US"
+        // This build is made for a Russian-speaking user – an English iPhone must not switch it to English
+        "ru-RU"
     }
 
     private enum CodingKeys: String, CodingKey {
         case gatewayHost, remoteHost, gatewayPort, connectionMode, videoFrameInterval, videoJPEGQuality
         case speechPauseThreshold, elevenLabsVoiceId, speechLanguage, autoListen, wakeWordEnabled
         case directModel, directFallback, webSearchEnabled, memoryEnabled, listenWhenLocked, keepScreenOn
-        case glassesGestures
+        case glassesGestures, alwaysSendFrame
     }
 
     var isConfigured: Bool { baseURL != nil && !channelToken.isEmpty }
@@ -171,6 +171,7 @@ extension ClaudeConfig {
         memoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .memoryEnabled) ?? defaults.memoryEnabled
         listenWhenLocked = try c.decodeIfPresent(Bool.self, forKey: .listenWhenLocked) ?? defaults.listenWhenLocked
         keepScreenOn = try c.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? defaults.keepScreenOn
+        alwaysSendFrame = try c.decodeIfPresent(Bool.self, forKey: .alwaysSendFrame) ?? defaults.alwaysSendFrame
         glassesGestures = try c.decodeIfPresent(Bool.self, forKey: .glassesGestures) ?? defaults.glassesGestures
     }
 }

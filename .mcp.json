@@ -2,7 +2,13 @@
   "mcpServers": {
     "raybanclaude": {
       "command": "bun",
-      "args": ["run", "--cwd", "channel", "--silent", "start"]
+      "args": [
+        "run",
+        "--cwd",
+        "channel",
+        "--silent",
+        "start"
+      ]
     }
   }
 }

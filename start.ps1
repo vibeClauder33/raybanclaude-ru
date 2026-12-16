@@ -1,31 +1,30 @@
 ﻿<#
-  Start RayBan Claude: Claude Code with the channel + dashboard in the browser.
-  Normally just double-click start.cmd.
+  Запуск RayBan Claude (двойной щелчок по start.cmd). -New начинает разговор заново.
 
-  Claude picks up where you left off last time (claude --continue) –
-  so it still knows what you talked about through the glasses. -Neu starts fresh.
+  Что разрешено Claude в этом окне: смотреть присланные фото, искать в интернете, отвечать на телефон
+  и просить телефон о действиях (звонок, сообщение и маршрут вы подтверждаете на iPhone).
+  Команд, правки файлов и остальных инструментов здесь нет совсем: режим dontAsk отклоняет всё,
+  что не перечислено ниже. Это НЕ режим «без подтверждений», а его противоположность.
 #>
-param([switch]$Neu)
-Set-Location -Path $PSScriptRoot
-# Find freshly installed tools even if Windows has not reloaded the PATH yet
-$env:Path = "$env:USERPROFILE\.bun\bin;$env:USERPROFILE\.local\bin;$env:Path"
-$Port = if ($env:RAYBANCLAUDE_PORT) { $env:RAYBANCLAUDE_PORT } else { 18790 }
+param([switch]$New)
+Set-Location -LiteralPath $PSScriptRoot
+$env:Path = "$PSScriptRoot\.bun;$env:Path"
+if (-not $env:RAYBANCLAUDE_PORT) { $env:RAYBANCLAUDE_PORT = '18790' }
+$Port = $env:RAYBANCLAUDE_PORT
 
-if (-not (Get-Command claude -ErrorAction SilentlyContinue)) {
-    Write-Host "Claude Code is missing – please run setup.ps1 first." -ForegroundColor Red
-    Read-Host "Press Enter to exit"
-    exit 1
-}
-if (-not (Test-Path "channel\node_modules")) {
-    Write-Host "Dependencies are missing – please run setup.ps1 first." -ForegroundColor Red
-    Read-Host "Press Enter to exit"
+$problem = if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { 'Claude Code не найден.' }
+    elseif (-not (Test-Path 'channel\node_modules') -or -not (Get-Command bun -ErrorAction SilentlyContinue)) { 'Сначала запустите setup.cmd.' }
+    elseif (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { "Порт $Port занят – RayBan Claude уже запущен в другом окне?" }
+if ($problem) {
+    Write-Host $problem -ForegroundColor Red
+    Read-Host 'Нажмите Enter, чтобы закрыть' | Out-Null
     exit 1
 }
 
-# Open the dashboard as soon as the channel is running (Claude Code starts it a few seconds after launch)
+# Открыть панель, как только сервер ответит
 Start-Job -ArgumentList $Port -ScriptBlock {
     param($Port)
-    for ($i = 0; $i -lt 90; $i++) {
+    for ($i = 0; $i -lt 120; $i++) {
         try {
             Invoke-WebRequest -Uri "http://localhost:$Port/health" -UseBasicParsing -TimeoutSec 2 | Out-Null
             Start-Process "http://localhost:$Port"
@@ -34,20 +33,14 @@ Start-Job -ArgumentList $Port -ScriptBlock {
     }
 } | Out-Null
 
-Write-Host "◉ RayBan Claude is starting … the dashboard will open in your browser shortly." -ForegroundColor DarkYellow
-Write-Host "  Replies, photos, phone actions and memory are pre-approved; you approve other tools on your phone." -ForegroundColor Gray
-
-# Earlier glasses session in this folder? Then continue there (Claude Code stores it under ~/.claude/projects)
-$sessionDir = Join-Path $env:USERPROFILE (".claude\projects\" + ($PSScriptRoot -replace '[^A-Za-z0-9]', '-'))
 $resume = @()
-if (-not $Neu -and (Test-Path (Join-Path $sessionDir '*.jsonl'))) {
-    $resume = @('--continue')
-    Write-Host "  Resuming the last conversation (new conversation: Start menu → RayBan Claude → New conversation, or start.cmd -Neu)." -ForegroundColor Gray
-}
+$sessions = Join-Path $env:USERPROFILE ('.claude\projects\' + ($PSScriptRoot -replace '[^A-Za-z0-9]', '-'))
+if (-not $New -and (Test-Path (Join-Path $sessions '*.jsonl'))) { $resume = @('--continue') }
 
-# Only RayBan Claude's own tools are pre-approved – everything else still asks
-# (on request, right on the phone via permission relay). Calls, messages and navigation
-# are always confirmed by the user on the iPhone anyway.
+# setting-sources project + strict-mcp-config: личные настройки, плагины и другие серверы сюда не попадают.
 claude @resume --dangerously-load-development-channels server:raybanclaude `
-    --allowedTools "mcp__raybanclaude__reply" "mcp__raybanclaude__edit_message" "mcp__raybanclaude__request_photo" `
+    --strict-mcp-config --mcp-config .mcp.json --setting-sources project `
+    --tools "Read,WebSearch" --permission-mode dontAsk `
+    --allowedTools "Read(~/.claude/channels/raybanclaude/inbox/**)" "WebSearch" `
+    "mcp__raybanclaude__reply" "mcp__raybanclaude__edit_message" "mcp__raybanclaude__request_photo" `
     "mcp__raybanclaude__phone_action" "mcp__raybanclaude__remember" "mcp__raybanclaude__forget"

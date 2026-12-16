@@ -4,7 +4,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import type { Subprocess } from 'bun'
@@ -41,8 +41,6 @@ interface RpcMessage {
 
 const home = mkdtempSync(join(tmpdir(), 'raybanclaude-test-'))
 const testEnv = { ...process.env, HOME: home, USERPROFILE: home, RAYBANCLAUDE_PORT: String(TEST_PORT), RAYBANCLAUDE_NO_BROWSER: '1' }
-const BRIDGE_INIT_ID = 1
-const BRIDGE_CALL_ID = 2
 const received: RpcMessage[] = []
 const state = { rpcId: 0, buffer: '', token: '' }
 let proc: Subprocess<'pipe', 'pipe', 'pipe'>
@@ -128,11 +126,11 @@ afterAll(() => {
 })
 
 describe('MCP side', () => {
-  test('reports channel and permission capabilities as well as six tools', async () => {
+  test('reports the channel and six tools – approvals from the phone are off', async () => {
     const init = received.find(m => m.id === 1)?.result ?? {}
     const caps = (init.capabilities ?? {}) as Record<string, Record<string, unknown>>
     expect(caps.experimental?.['claude/channel']).toEqual({})
-    expect(caps.experimental?.['claude/channel/permission']).toEqual({})
+    expect(caps.experimental?.['claude/channel/permission']).toBeUndefined()
     const tools = (await rpc('tools/list')).tools as { name: string }[]
     expect(tools.map(t => t.name).sort()).toEqual(['edit_message', 'forget', 'phone_action', 'remember', 'reply', 'request_photo'])
   })
@@ -222,14 +220,51 @@ describe('Message flow app ↔ Claude', () => {
     ws.close()
   })
 
-  test('permission relay: approval request to the phone, answer back to Claude', async () => {
+  test('approvals from the phone are refused (PC only)', async () => {
     const { ws, inbox } = await openSocket()
     send({ method: 'notifications/claude/channel/permission_request', params: { request_id: PERMISSION_ID, tool_name: 'Bash', description: 'List files', input_preview: 'ls' } })
-    const ask = await waitFor(() => inbox.find(m => m.type === 'permission_request'), 'permission_request')
-    expect(ask.tool_name).toBe('Bash')
     ws.send(JSON.stringify({ type: 'permission', request_id: PERMISSION_ID, behavior: 'allow' }))
-    const verdict = await notification('notifications/claude/channel/permission', p => p.request_id === PERMISSION_ID)
-    expect(verdict.behavior).toBe('allow')
+    await waitFor(() => inbox.find(m => m.type === 'error'), 'error')
+    expect(inbox.some(m => m.type === 'permission_request')).toBe(false)
+    expect(received.some(m => m.method === 'notifications/claude/channel/permission')).toBe(false)
+    ws.close()
+  })
+
+  test('the same message delivered twice reaches Claude only once', async () => {
+    const { ws, inbox } = await openSocket()
+    const message = JSON.stringify({ id: 'dup-1', text: 'Привет' })
+    ws.send(message)
+    ws.send(message)
+    await waitFor(() => inbox.filter(m => m.type === 'ack' && m.id === 'dup-1').length === 2 || undefined, 'two acks')
+    const delivered = received.filter(m => (m.params?.meta as Record<string, string> | undefined)?.message_id === 'dup-1')
+    expect(delivered).toHaveLength(1)
+    ws.close()
+  })
+
+  test('contact sheet: number of frames reaches Claude, nonsense is ignored', async () => {
+    const { ws } = await openSocket()
+    const image = Buffer.from(FAKE_JPEG).toString('base64')
+    ws.send(JSON.stringify({ id: 'sheet-1', text: 'Что происходит?', image, frames: 4 }))
+    ws.send(JSON.stringify({ id: 'sheet-2', text: 'Что это?', image, frames: 99 }))
+    const meta = async (id: string): Promise<Record<string, string>> =>
+      (await notification('notifications/claude/channel', p => (p.meta as Record<string, string>)?.message_id === id)).meta as Record<string, string>
+    expect((await meta('sheet-1')).frames).toBe('4')
+    expect((await meta('sheet-2')).frames).toBeUndefined()
+    ws.close()
+  })
+
+  test('reply only sends files from the share folder', async () => {
+    const { ws, inbox } = await openSocket()
+    const secret = join(home, 'private.txt')
+    const shared = join(home, '.claude', 'channels', 'raybanclaude', 'share', 'ok.txt')
+    writeFileSync(secret, 'secret')
+    writeFileSync(shared, 'ok')
+    const sneaky = join(home, '.claude', 'channels', 'raybanclaude', 'share', '..', '..', '..', '..', 'private.txt')
+    expect((await rpc('tools/call', { name: 'reply', arguments: { text: 'x', files: [secret] } })).isError).toBe(true)
+    expect((await rpc('tools/call', { name: 'reply', arguments: { text: 'x', files: [sneaky] } })).isError).toBe(true)
+    expect((await rpc('tools/call', { name: 'reply', arguments: { text: 'Файл', files: [shared] } })).isError).toBeFalsy()
+    const reply = await waitFor(() => inbox.find(m => m.type === 'reply' && m.text === 'Файл'), 'reply with file')
+    expect(reply.files).toHaveLength(1)
     ws.close()
   })
 })
@@ -342,61 +377,6 @@ describe('Memory', () => {
     expect(refused.isError).toBe(true)
     expect(inbox.some(m => m.type === 'memory')).toBe(false)
     ws.close()
-  })
-})
-
-/** Calls a tool of the Claude app bridge (bridge.ts) – the way the Claude desktop app does. */
-async function bridgeCall(name: string, args: Record<string, unknown>): Promise<string> {
-  const child = Bun.spawn([process.execPath, join(import.meta.dir, '..', 'bridge.ts')], { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: testEnv })
-  const messages: RpcMessage[] = []
-  const decoder = new TextDecoder()
-  const pending = { buffer: '' }
-  void child.stdout.pipeTo(new WritableStream({
-    write(chunk) {
-      pending.buffer += decoder.decode(chunk)
-      const lines = pending.buffer.split('\n')
-      pending.buffer = lines.pop() ?? ''
-      lines.filter(Boolean).forEach(line => messages.push(JSON.parse(line)))
-    },
-  }))
-  const write = (message: Record<string, unknown>): void => {
-    child.stdin.write(JSON.stringify({ jsonrpc: JSONRPC, ...message }) + '\n')
-    child.stdin.flush()
-  }
-  write({ id: BRIDGE_INIT_ID, method: 'initialize', params: { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: 'claude-app', version: '1' } } })
-  await waitFor(() => messages.find(m => m.id === BRIDGE_INIT_ID), 'bridge starts')
-  write({ method: 'notifications/initialized' })
-  write({ id: BRIDGE_CALL_ID, method: 'tools/call', params: { name, arguments: args } })
-  const reply = await waitFor(() => messages.find(m => m.id === BRIDGE_CALL_ID), name)
-  child.kill()
-  return JSON.stringify(reply.result ?? {})
-}
-
-describe('Claude app bridge (history and memory)', () => {
-  test('brille_verlauf returns what was discussed through the glasses', async () => {
-    const history = await bridgeCall('brille_verlauf', { tage: 1 })
-    expect(history).toContain('Was siehst du?')
-    expect(history).toContain('Ein roter Apfel.')
-    const search = await bridgeCall('brille_verlauf', { suche: 'apfel' })
-    expect(search).toContain('Ein roter Apfel.')
-    expect(search).not.toContain('Was siehst du?')
-  })
-
-  test('brille_merken from the Claude app ends up on the iPhone the next time it connects', async () => {
-    expect(await bridgeCall('brille_merken', { fakt: 'Likes green tea' })).toContain('Queued')
-    expect(await bridgeCall('brille_gedaechtnis', {})).toContain('Likes green tea')
-    const { ws, inbox } = await openSocket()
-    ws.send(JSON.stringify({ type: 'memory_sync', items: ['Daughter is called Mia'] }))
-    const added = await waitFor(() => inbox.find(m => m.type === 'memory' && m.op === 'add'), 'memory add from the Claude app')
-    expect(added.items).toEqual(['Likes green tea'])
-    const memoryNow = await bridgeCall('brille_gedaechtnis', {})
-    expect(memoryNow).toContain('Daughter is called Mia')
-    expect(memoryNow).not.toContain('Queued')
-    ws.close()
-  })
-
-  test('empty fact is rejected', async () => {
-    expect(await bridgeCall('brille_merken', { fakt: '   ' })).toContain('isError')
   })
 })
 

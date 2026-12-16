@@ -2,7 +2,7 @@
  * Central constants of the channel server (limits, times, HTTP status codes).
  */
 
-export const VERSION = '2.1.0'
+export const VERSION = '2.2.0'
 export const SERVER_NAME = 'raybanclaude'
 
 // ── Units ──────────────────────────────────────────────────────────────
@@ -32,6 +32,8 @@ export const MAX_LOG_PREVIEW_CHARS = 80
 export const MAX_ACTIVITY_TEXT_CHARS = 160
 export const MAX_ACTIVITY_ENTRIES = 100
 export const MAX_ATTACHMENTS = 5
+export const MAX_FRAMES = 4                   // frames in one contact sheet from the app
+export const MAX_REMEMBERED_IDS = 200         // recent message ids (protection against double delivery)
 
 export const MAX_IMAGE_MB = 12
 export const MAX_IMAGE_BYTES = MAX_IMAGE_MB * BYTES_PER_MB
@@ -46,7 +48,7 @@ const BASE64_GROUP_CHARS = 4
 export const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / BASE64_GROUP_BYTES) * BASE64_GROUP_CHARS + BASE64_GROUP_CHARS
 
 // ── Times ─────────────────────────────────────────────────────────────────
-export const FILE_TTL_HOURS = 24
+export const FILE_TTL_HOURS = 2             // camera images are private – delete them quickly
 export const FILE_TTL_MS = FILE_TTL_HOURS * MS_PER_HOUR
 export const AUTH_MAX_FAILS = 10
 export const AUTH_WINDOW_MINUTES = 15

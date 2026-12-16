@@ -2,7 +2,7 @@ import Foundation
 import Combine
 
 enum FrameSourceType: String, CaseIterable, Identifiable {
-    case iPhone = "iPhone camera"
+    case iPhone = "Камера iPhone"
     case rayBan = "Ray-Ban Meta"
 
     var id: String { rawValue }
@@ -10,7 +10,7 @@ enum FrameSourceType: String, CaseIterable, Identifiable {
     var shortLabel: String {
         switch self {
         case .iPhone: return "iPhone"
-        case .rayBan: return "Glasses"
+        case .rayBan: return "Очки"
         }
     }
 
@@ -55,10 +55,10 @@ enum FrameSourceStatus: Equatable {
 
     var label: String {
         switch self {
-        case .disconnected: return "Disconnected"
-        case .connecting: return "Connecting …"
-        case .connected: return "Connected"
-        case .standby: return "Ready – camera only on demand"
+        case .disconnected: return "Отключено"
+        case .connecting: return "Подключаюсь …"
+        case .connected: return "Подключено"
+        case .standby: return "Готово – камера включится с вопросом"
         case .error(let msg): return msg
         }
     }

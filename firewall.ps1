@@ -1,41 +1,22 @@
 ﻿<#
-  RayBan Claude – open the Windows firewall (needs administrator rights)
-
-  Opens port 18790 ONLY on the private network (home Wi-Fi) and – if Tailscale is installed –
-  ONLY on the Tailscale adapter for devices from your own tailnet (100.64.0.0/10).
-  With -Remove both rules are removed again (uninstall).
+  Открывает порт 18790 ТОЛЬКО для устройств вашей домашней («Частной») сети и, если есть Tailscale,
+  для ваших устройств в нём. Нужны права администратора. -Remove убирает оба правила.
 #>
-param(
-    [switch]$Remove,
-    [int]$Port = 18790
-)
+param([switch]$Remove, [int]$Port = 18790)
 $ErrorActionPreference = 'Stop'
 $Lan = 'RayBan Claude'
 $Tailnet = 'RayBan Claude (Tailscale)'
-
-function Test-Rule($name) { [bool](Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) }
-
 try {
-    if ($Remove) {
-        foreach ($name in @($Lan, $Tailnet)) {
-            if (Test-Rule $name) { Remove-NetFirewallRule -DisplayName $name }
-        }
-        Write-Host "  ✓ RayBan Claude firewall rules removed" -ForegroundColor Green
-        exit 0
-    }
-    if (-not (Test-Rule $Lan)) {
-        New-NetFirewallRule -DisplayName $Lan -Direction Inbound -Protocol TCP -LocalPort $Port -Profile Private -Action Allow | Out-Null
-    }
-    Write-Host "  ✓ Home Wi-Fi: port $Port open on the private network" -ForegroundColor Green
+    # Всегда создаём заново – старое правило могло быть шире
+    Get-NetFirewallRule -DisplayName $Lan, $Tailnet -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    if ($Remove) { Write-Host 'Правила удалены.' -ForegroundColor Green; exit 0 }
+    New-NetFirewallRule -DisplayName $Lan -Direction Inbound -Protocol TCP -LocalPort $Port -Profile Private -RemoteAddress LocalSubnet -Action Allow | Out-Null
+    Write-Host "Порт $Port открыт для домашней сети." -ForegroundColor Green
     if (Get-NetAdapter -Name 'Tailscale' -ErrorAction SilentlyContinue) {
-        if (-not (Test-Rule $Tailnet)) {
-            New-NetFirewallRule -DisplayName $Tailnet -Direction Inbound -Protocol TCP -LocalPort $Port `
-                -InterfaceAlias 'Tailscale' -RemoteAddress 100.64.0.0/10 -Action Allow | Out-Null
-        }
-        Write-Host "  ✓ On the go: port $Port open for your Tailscale devices" -ForegroundColor Green
+        New-NetFirewallRule -DisplayName $Tailnet -Direction Inbound -Protocol TCP -LocalPort $Port -InterfaceAlias 'Tailscale' -RemoteAddress 100.64.0.0/10 -Action Allow | Out-Null
+        Write-Host "Порт $Port открыт для ваших устройств в Tailscale." -ForegroundColor Green
     }
 } catch {
-    Write-Host "  ! Could not set up the firewall: $($_.Exception.Message)" -ForegroundColor Yellow
-    Start-Sleep -Seconds 6
+    Write-Host "Не удалось настроить брандмауэр: $($_.Exception.Message)" -ForegroundColor Red
     exit 1
 }

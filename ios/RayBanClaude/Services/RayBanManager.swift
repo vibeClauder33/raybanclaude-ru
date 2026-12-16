@@ -38,13 +38,13 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     // MARK: Device status
 
-    @Published private(set) var glassesName: String = "Not connected"
+    @Published private(set) var glassesName: String = "Нет связи"
     @Published private(set) var deviceModel: String?
     @Published private(set) var batteryLevel: Int?
     @Published private(set) var hingesOpen: Bool?
     @Published private(set) var hasActiveDevice: Bool = false
     @Published private(set) var isRegistered: Bool = false
-    @Published private(set) var registrationLabel: String = "Not registered"
+    @Published private(set) var registrationLabel: String = "Не зарегистрированы"
     @Published private(set) var updateHint: String?
 
     // MARK: Gestures
@@ -146,7 +146,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// If a session ran this long, earlier failed attempts no longer count
     private let stableSessionDuration: TimeInterval = 60
 
-    private static let pausedMessage = "Paused – tap the glasses' touchpad to resume"
+    private static let pausedMessage = "Пауза – коснитесь панели очков"
 
     private var wearables: any WearablesInterface { Wearables.shared }
 
@@ -164,7 +164,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     func startMonitoringRegistration() {
         guard WearablesSupport.isConfigured else {
-            registrationLabel = "Meta SDK not available"
+            registrationLabel = "Модуль Meta недоступен"
             return
         }
         updateRegistration(wearables.registrationState)
@@ -181,16 +181,16 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         switch state {
         case .registered:
             isRegistered = true
-            registrationLabel = "Registered"
+            registrationLabel = "Зарегистрированы"
         case .registering:
             isRegistered = false
-            registrationLabel = "Registering …"
+            registrationLabel = "Регистрирую …"
         case .available:
             isRegistered = false
-            registrationLabel = "Not registered"
+            registrationLabel = "Не зарегистрированы"
         case .unavailable:
             isRegistered = false
-            registrationLabel = "Meta AI app missing"
+            registrationLabel = "Нет приложения Meta AI"
         @unknown default:
             isRegistered = false
             registrationLabel = "Unknown"
@@ -203,7 +203,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             connectionStatus = .connecting
             try await wearables.startRegistration()
         } catch {
-            connectionStatus = .error("Registration failed: \(error.localizedDescription)")
+            connectionStatus = .error("Не удалось зарегистрировать: \(error.localizedDescription)")
         }
     }
 
@@ -348,6 +348,9 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private func takePhoto() async -> Data? {
         guard let stream = camera?.stream, stream.state == .streaming else { return latestFrame }
         photoWaiter?.resume(returning: nil)
+        photoWaiter = nil
+        photoRequest += 1
+        let request = photoRequest
         let photo: Data? = await withCheckedContinuation { continuation in
             photoWaiter = continuation
             if !stream.capturePhoto(format: .jpeg) {
@@ -356,12 +359,15 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             }
             Task { [weak self, photoTimeout] in
                 try? await Task.sleep(nanoseconds: photoTimeout)
-                self?.resolvePhoto(nil)
+                guard let self, self.photoRequest == request else { return } // must not cancel a later photo
+                self.resolvePhoto(nil)
             }
         }
         // A photo from the glasses wins; the video frame is only the fallback
         return photo ?? latestFrame
     }
+
+    private var photoRequest = 0
 
     private func resolvePhoto(_ data: Data?) {
         photoWaiter?.resume(returning: data)
@@ -373,23 +379,23 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// SDK ready, glasses registered, camera permission granted? (Granting may open the Meta AI app once)
     private func ensureAccess() async -> Bool {
         guard WearablesSupport.isConfigured else {
-            connectionStatus = .error("Meta SDK not available – restart the app")
+            connectionStatus = .error("Модуль Meta недоступен – перезапустите приложение")
             return false
         }
         guard wearables.registrationState == .registered else {
-            connectionStatus = .error("Connect the glasses first: Settings → “Connect glasses via Meta AI”")
+            connectionStatus = .error("Сначала подключите очки: Настройки → «Подключить очки через Meta AI»")
             await register()
             return false
         }
         do {
             if try await wearables.checkPermissionStatus(.camera) != .granted {
                 guard try await wearables.requestPermission(.camera) == .granted else {
-                    connectionStatus = .error("Camera permission denied – allow it in the Meta AI app")
+                    connectionStatus = .error("Нет доступа к камере – разрешите в Meta AI")
                     return false
                 }
             }
         } catch {
-            connectionStatus = .error("Camera permission not possible: \(error.localizedDescription)")
+            connectionStatus = .error("Не удалось получить доступ к камере: \(error.localizedDescription)")
             return false
         }
         return true
@@ -457,7 +463,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             // Named device, not AutoDeviceSelector: that one fills in asynchronously and is still
             // empty right after the tap, which fails with noEligibleDevice (see Meta's BirdSpotter sample)
             guard let identifier = await pairedDeviceIdentifier() else {
-                connectionStatus = .error("No paired glasses found. Connect them in the Meta AI app, then \"Connect glasses via Meta AI\".")
+                connectionStatus = .error("Очки не найдены. Подключите их в Meta AI, затем «Подключить очки через Meta AI».")
                 return nil
             }
             session = try wearables.createSession(deviceSelector: SpecificDeviceSelector(device: identifier))
@@ -479,7 +485,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
         guard await waitUntilStarted(session), deviceSession === session else {
             if deviceSession === session {
-                teardown(status: .error("Glasses not responding. Switched on, temples open, within Bluetooth range?"))
+                teardown(status: .error("Очки не отвечают. Включены ли они и раскрыты ли дужки?"))
             }
             return nil
         }
@@ -513,7 +519,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         let cam: Camera
         do {
             guard let created = try session.addCamera(config: streamConfig) else {
-                failCamera("Glasses camera not available")
+                failCamera("Камера очков недоступна")
                 return
             }
             cam = created
@@ -909,7 +915,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         deviceModel = Self.modelName(device.deviceType())
         apply(DeviceState(linkState: device.linkState, batteryLevel: device.batteryLevel, hingeState: device.hingeState))
         switch device.compatibility() {
-        case .deviceUpdateRequired: updateHint = "Glasses update required: open the Meta AI app and update the firmware."
+        case .deviceUpdateRequired: updateHint = "Обновите очки в приложении Meta AI."
         case .sdkUpdateRequired: updateHint = "This app version is too old for the glasses firmware – please update RayBan Claude."
         default: updateHint = nil
         }
@@ -954,31 +960,31 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
 
     private func describe(_ error: DeviceSessionError) -> String {
         switch error {
-        case .noEligibleDevice: return "No glasses found. Switch them on, open the temples, connected in the Meta AI app?"
-        case .sessionAlreadyExists: return "The glasses are already in use by another app."
-        case .thermalCritical, .thermalEmergency: return "Glasses too warm – let them cool down briefly."
-        case .batteryCritical: return "Glasses battery almost empty – please charge."
+        case .noEligibleDevice: return "Очки не найдены. Включите их, раскройте дужки и проверьте связь в Meta AI."
+        case .sessionAlreadyExists: return "Очки заняты другим приложением."
+        case .thermalCritical, .thermalEmergency: return "Очки перегрелись – дайте им остыть."
+        case .batteryCritical: return "Очки почти разряжены."
         case .peakPowerShutdown: return "Glasses shut down due to a power spike – wait a moment."
         case .datAppOnTheGlassesUpdateRequired: return "Update needed on the glasses – the Meta AI app will open."
         case .insufficientSDKVersion: return "This app version is too old for the glasses – please update RayBan Claude."
         case .dwaUnavailable, .dwaOutOfStuRange: return "Glasses software reports a problem – open the Meta AI app and update the glasses."
-        default: return "Glasses session failed: \(error.localizedDescription)"
+        default: return "Ошибка связи с очками: \(error.localizedDescription)"
         }
     }
 
     private func describe(_ error: StreamError) -> String {
         switch error {
-        case .deviceNotFound: return "Glasses not found. Switch them on and open the temples."
-        case .deviceNotConnected: return "Glasses disconnected – check Bluetooth."
-        case .permissionDenied: return "Camera permission missing – allow it in the Meta AI app."
-        case .hingesClosed: return "Temples closed – open them to continue."
+        case .deviceNotFound: return "Очки не найдены. Включите их и раскройте дужки."
+        case .deviceNotConnected: return "Очки отключились – проверьте Bluetooth."
+        case .permissionDenied: return "Нет доступа к камере – разрешите в Meta AI."
+        case .hingesClosed: return "Дужки сложены – раскройте их."
         case .thermalHot: return "Glasses too warm – stream paused."
-        case .batteryLow: return "Glasses battery low – please charge."
+        case .batteryLow: return "Очки разряжаются – зарядите."
         case .peakPowerLimit: return "Power limit reached – wait a moment."
-        case .timeout: return "Timed out – try again."
-        case .videoStreamingError, .audioStreamingError: return "Video stream interrupted – reconnect."
+        case .timeout: return "Очки не ответили вовремя – повторите."
+        case .videoStreamingError, .audioStreamingError: return "Картинка прервалась – подключите снова."
         case .internalError: return "Internal SDK error – restart the app."
-        default: return "Glasses error: \(error.localizedDescription)"
+        default: return "Ошибка очков: \(error.localizedDescription)"
         }
     }
 }

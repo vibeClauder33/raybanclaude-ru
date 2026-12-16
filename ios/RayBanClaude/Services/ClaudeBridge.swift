@@ -155,7 +155,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
             return
         }
         guard !config.channelToken.isEmpty else {
-            state = .failed("Token missing – scan the QR code in the dashboard")
+            state = .failed("Нет токена – отсканируйте QR-код на ПК")
             return
         }
         closeSocket()
@@ -289,7 +289,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
             guard let op = json["op"] as? String, let items = json["items"] as? [String] else { return }
             onMemory?(op, items)
         case "error":
-            onServerError?(json["message"] as? String ?? "Unknown server error")
+            onServerError?(json["message"] as? String ?? "Неизвестная ошибка сервера")
         default:
             break
         }
@@ -312,16 +312,16 @@ final class ClaudeBridge: NSObject, ObservableObject {
         }
         hostQueue.removeAll()
         isRemote = false
-        state = .failed(wasConnecting ? unreachableMessage : "Connection to the PC lost")
+        state = .failed(wasConnecting ? unreachableMessage : "Связь с ПК потеряна")
         onDisconnected?()
         scheduleReconnect()
     }
 
     private var unreachableMessage: String {
-        if config.hasRemoteHost { return "PC not reachable – is it running, and is Tailscale on on the iPhone?" }
+        if config.hasRemoteHost { return "ПК недоступен – включён ли он и работает ли Tailscale на iPhone?" }
         return onLocalNetwork
-            ? "PC not reachable – is Claude Code running with the channel?"
-            : "On the go without Tailscale the PC is not reachable – see Settings"
+            ? "ПК недоступен – запущен ли на нём RayBan Claude?"
+            : "Вне дома ПК доступен только через Tailscale"
     }
 
     /// Exponential backoff; the counter used to be reset on every attempt
@@ -373,6 +373,8 @@ final class ClaudeBridge: NSObject, ObservableObject {
         let mode: VisionMode
         var image: Data?
         var inReplyTo: String?
+        /// More than 1: the image is a contact sheet of several moments
+        var frames: Int = 1
     }
 
     /// Sends over the WebSocket; large images via HTTP upload (avoids Base64 bloat).
@@ -396,6 +398,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
         ]
         if let image = message.image { payload["image"] = image.base64EncodedString() }
         if let reply = message.inReplyTo { payload["in_reply_to"] = reply }
+        if message.frames > 1 { payload["frames"] = message.frames }
         try await sendJSON(payload)
     }
 
@@ -433,6 +436,7 @@ final class ClaudeBridge: NSObject, ObservableObject {
             ("mode", message.mode.name), ("mode_prompt", message.mode.systemPrompt),
         ]
         if let reply = message.inReplyTo { fields.append(("in_reply_to", reply)) }
+        if message.frames > 1 { fields.append(("frames", String(message.frames))) }
 
         var body = Data()
         for (key, value) in fields {
@@ -529,11 +533,11 @@ enum BridgeError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notConnected: return "Not connected to the PC"
+        case .notConnected: return "Нет связи с ПК"
         case .notConfigured: return "PC address missing – scan the QR code in the dashboard"
-        case .http(401): return "Wrong token – rescan the QR code in the dashboard"
-        case .http(429): return "Too many failed attempts – wait 15 minutes"
-        case .http(503): return "Claude is currently overloaded – try again in a moment"
+        case .http(401): return "Неверный токен – отсканируйте QR-код ещё раз"
+        case .http(429): return "Слишком много неудачных попыток – подождите 15 минут"
+        case .http(503): return "Claude перегружен – попробуйте чуть позже"
         case .http(let code): return "PC responded with error \(code)"
         }
     }
