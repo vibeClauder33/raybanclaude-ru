@@ -14,7 +14,7 @@ configFiles:
 packages:
   meta-wearables-dat-ios:
     url: https://github.com/facebook/meta-wearables-dat-ios
-    exactVersion: "1.0.1"        # officially supports Ray-Ban Meta Gen 1 and Gen 2
+    exactVersion: "1.1.1"        # 1.1.0+ lists Ray-Ban Meta Optics (Gen 3); needs glasses firmware 130+
 
 targets:
   RayBanClaude:
@@ -36,8 +36,8 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         PRODUCT_BUNDLE_IDENTIFIER: $(RAYBANCLAUDE_BUNDLE_ID)
         PRODUCT_NAME: RayBanClaude
-        MARKETING_VERSION: "2.6.0"
-        CURRENT_PROJECT_VERSION: "17"
+        MARKETING_VERSION: "2.6.1"
+        CURRENT_PROJECT_VERSION: "18"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
