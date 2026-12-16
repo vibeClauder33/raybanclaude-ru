@@ -149,6 +149,7 @@ final class SessionViewModel: ObservableObject {
         cameraManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
         rayBanManager.configure(frameInterval: config.videoFrameInterval, jpegQuality: config.videoJPEGQuality)
         rayBanManager.gesturesEnabled = config.glassesGestures
+        rayBanManager.keepsCameraOn = config.glassesCameraAlwaysOn
     }
 
     private func setupBindings() {
@@ -444,8 +445,8 @@ final class SessionViewModel: ObservableObject {
         updated.connectionMode = .channel
         config = updated
         notice = pairing.remote == nil
-            ? "Подключено к \(pairing.host)"
-            : "Подключено: дома по сети, вне дома через Tailscale"
+            ? "Адрес сохранён, подключаюсь к \(pairing.host) …"
+            : "Адрес сохранён: дома по сети, вне дома через Tailscale"
         Task { await connect() }
     }
 

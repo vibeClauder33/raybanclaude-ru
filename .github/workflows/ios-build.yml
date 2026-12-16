@@ -1,5 +1,5 @@
 # Builds the iPhone app in the cloud (free for public repos) – no Mac of your own needed.
-# Result: RayBanClaude.ipa (unsigned) → install on Windows with Sideloadly + a free Apple ID.
+# Result: RayBanClaude.ipa (unsigned) → install on Windows with AltServer + a free Apple ID.
 name: Build iOS app
 
 on:
@@ -72,6 +72,8 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/RayBanClaude.app Payload/
+          # Файлы «только для чтения» ломают подпись в AltServer на Windows
+          chmod -R u+w Payload
           zip -qry RayBanClaude.ipa Payload
           ls -lh RayBanClaude.ipa
 

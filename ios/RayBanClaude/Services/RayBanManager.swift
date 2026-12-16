@@ -17,7 +17,9 @@ enum GlassesGesture: Equatable {
 
 /// Camera and gestures of the Ray-Ban Meta (Gen 1 and Gen 2) via the Meta Wearables DAT SDK 1.x.
 ///
-/// As with Meta AI, the glasses do NOT film constantly: they are only “ready”. The device session stays
+/// With `keepsCameraOn` (default) the camera runs as long as the glasses are selected: Claude sees what you
+/// see and a photo is ready at once. Frames stay on the iPhone – only a question sends one.
+/// Switched off, the glasses do NOT film constantly: they are only “ready”. The device session stays
 /// open so that touchpad and capture button events arrive (experimental module `MWDATInputs`) – the
 /// camera, however, only starts for a photo (camera → stream → photo) and switches off again after a short
 /// grace period. If gestures are turned off, the session ends together with the camera.
@@ -62,6 +64,23 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             gesturesEnabledChanged()
         }
     }
+
+    /// Camera stays on while the glasses are selected – otherwise it only starts for a photo
+    var keepsCameraOn = false {
+        didSet {
+            guard keepsCameraOn != oldValue else { return }
+            if keepsCameraOn { superviseCamera() } else {
+                supervisorTask?.cancel()
+                supervisorTask = nil
+                if camera != nil { scheduleIdleStop() }
+            }
+        }
+    }
+    /// Restarts the camera whenever it has stopped by itself (temples closed, connection lost)
+    private var supervisorTask: Task<Void, Never>?
+    /// Since when the stream has been running – the exposure needs a moment
+    private var streamingSince: Date?
+    private var latestFrameDate: Date = .distantPast
 
     // MARK: SDK objects
 
@@ -124,8 +143,16 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private let streamReadyTimeout: TimeInterval = 15
     /// Camera restart on the running session – then fall back: rebuild the session
     private let cameraRestartTimeout: TimeInterval = 8
-    /// Let the exposure settle briefly after the camera starts
-    private let exposureSettleDelay: UInt64 = 400_000_000      // 0.4 s
+    /// Let the exposure settle after the camera starts: at least this long …
+    private let exposureSettleTime: TimeInterval = 1.5
+    /// … and while the video is still black, at most this long
+    private let exposureSettleLimit: TimeInterval = 5
+    /// Only a video frame this fresh may replace a photo
+    private let frameMaxAge: TimeInterval = 3
+    /// Camera supervisor: check interval, longest pause after failures, give up on a start that hangs
+    private let supervisorInterval: TimeInterval = 5
+    private let supervisorMaxPause: TimeInterval = 60
+    private let cameraStartLimit: TimeInterval = 25
     /// A photo that is nearly black is retried this many times, after `blackRetryDelay`
     private let blackPhotoRetries = 2
     private let blackRetryDelay: UInt64 = 1_000_000_000        // 1 s
@@ -223,6 +250,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     func start() throws {
         isArmed = true
         isSuspended = false
+        defer { superviseCamera() }
         guard startTask == nil, sessionTask == nil, deviceSession == nil else { return } // already running / starting
         Task { [weak self] in
             guard let self, await self.ensureAccess(), self.isArmed, self.deviceSession == nil else { return }
@@ -263,9 +291,9 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
                 scheduleIdleStop()
                 return nil
             }
-            try? await Task.sleep(nanoseconds: exposureSettleDelay)
         }
         idleStopTask?.cancel()
+        await waitForExposure()
         var photo = await takePhoto()
         var attempt = 0
         while let data = photo, Self.isNearlyBlack(data), attempt < blackPhotoRetries {
@@ -274,8 +302,65 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             try? await Task.sleep(nanoseconds: blackRetryDelay)
             photo = await takePhoto()
         }
+        // Still black although the video shows something → the video frame is better than nothing
+        if let data = photo, Self.isNearlyBlack(data), let frame = freshFrame, !Self.isNearlyBlack(frame) { photo = frame }
         scheduleIdleStop()
         return photo
+    }
+
+    private var freshFrame: Data? {
+        Date().timeIntervalSince(latestFrameDate) < frameMaxAge ? latestFrame : nil
+    }
+
+    /// Just switched on, the camera delivers black images: wait until the picture is there
+    private func waitForExposure() async {
+        while isRunning, let since = streamingSince {
+            let elapsed = Date().timeIntervalSince(since)
+            if elapsed >= exposureSettleLimit { return }
+            if elapsed >= exposureSettleTime, let frame = freshFrame, !Self.isNearlyBlack(frame) { return }
+            try? await Task.sleep(nanoseconds: pollInterval)
+        }
+    }
+
+    // MARK: - Camera always on
+
+    /// Keeps the camera running while the glasses are selected. Pauses grow after failures, so the app
+    /// doesn't wrestle with Meta AI over the glasses.
+    private func superviseCamera() {
+        guard keepsCameraOn, isArmed, !isSuspended, supervisorTask == nil else { return }
+        supervisorTask = Task { [weak self] in
+            var failures = 0
+            var startedAt: Date?
+            while !Task.isCancelled {
+                guard let self else { return }
+                var pause = self.supervisorInterval
+                if self.isRunning {
+                    failures = 0
+                    startedAt = nil
+                } else if !self.sessionPaused, self.hingesOpen != false, self.photoWaiter == nil {
+                    if self.camera == nil, self.startTask == nil, self.sessionTask == nil {
+                        // Registration and permission dialogs belong to `start()` – never open Meta AI from here
+                        if await self.hasAccess(), !Task.isCancelled, self.camera == nil, self.startTask == nil {
+                            if startedAt != nil { failures += 1 }
+                            startedAt = Date()
+                            self.prepareCapture()
+                        }
+                    } else if let begun = startedAt, Date().timeIntervalSince(begun) > self.cameraStartLimit {
+                        print("[Glasses] Camera start hangs – rebuilding session")
+                        self.startTask?.cancel()
+                        self.startTask = nil
+                        self.teardown(status: .connecting)
+                    }
+                    pause = min(self.supervisorInterval * pow(2, Double(min(failures, 4))), self.supervisorMaxPause)
+                }
+                try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
+            }
+        }
+    }
+
+    private func hasAccess() async -> Bool {
+        guard WearablesSupport.isConfigured, wearables.registrationState == .registered else { return false }
+        return (try? await wearables.checkPermissionStatus(.camera)) == .granted
     }
 
     /// True if the JPEG is (almost) completely black. Undecodable data counts as not black.
@@ -332,6 +417,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// After the grace period without another photo: release the camera (and the session too, without gestures)
     private func scheduleIdleStop() {
         idleStopTask?.cancel()
+        guard !keepsCameraOn else { return }
         idleStopTask = Task { [weak self, cameraKeepAlive] in
             try? await Task.sleep(nanoseconds: cameraKeepAlive)
             guard !Task.isCancelled, let self, self.isArmed else { return }
@@ -346,7 +432,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     }
 
     private func takePhoto() async -> Data? {
-        guard let stream = camera?.stream, stream.state == .streaming else { return latestFrame }
+        guard let stream = camera?.stream, stream.state == .streaming else { return freshFrame }
         photoWaiter?.resume(returning: nil)
         photoWaiter = nil
         photoRequest += 1
@@ -364,7 +450,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             }
         }
         // A photo from the glasses wins; the video frame is only the fallback
-        return photo ?? latestFrame
+        return photo ?? freshFrame
     }
 
     private var photoRequest = 0
@@ -559,7 +645,10 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
                 guard let self, self.camera === cam else { return }
                 self.latestImage = image
                 self.frameCount += 1
-                if let jpeg { self.latestFrame = jpeg }
+                if let jpeg {
+                    self.latestFrame = jpeg
+                    self.latestFrameDate = Date()
+                }
             }
         }.store(in: streamTokens)
 
@@ -582,6 +671,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private func handle(state: StreamState) {
         switch state {
         case .streaming:
+            if !isRunning { streamingSince = Date() }
             isRunning = true
             connectionStatus = .connected
         case .paused:
@@ -635,9 +725,12 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     func restoreGestureSession() {
         isSuspended = false
         ensureGestureSession(resetRetries: true)
+        superviseCamera()
     }
 
     private func cancelPendingWork() {
+        supervisorTask?.cancel()
+        supervisorTask = nil
         idleStopTask?.cancel()
         idleStopTask = nil
         startTask?.cancel()
@@ -656,6 +749,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         camera?.stop()
         camera = nil
         isRunning = false
+        streamingSince = nil
         latestFrame = nil
         latestImage = nil
         connectionStatus = status

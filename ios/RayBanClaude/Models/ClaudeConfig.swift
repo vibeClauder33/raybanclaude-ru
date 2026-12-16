@@ -55,6 +55,8 @@ struct ClaudeConfig: Codable, Equatable {
     /// Glasses gestures: double tap = listen, capture button = "What do you see?" (keeps the session open).
     /// Off by default – experimental until tested on real glasses.
     var glassesGestures: Bool = false
+    /// Glasses camera stays on while the glasses are selected (uses more battery); off = only for a question
+    var glassesCameraAlwaysOn: Bool = true
 
     // Secrets are stored in the Keychain, not in UserDefaults
     var channelToken: String = ""
@@ -80,7 +82,7 @@ struct ClaudeConfig: Codable, Equatable {
         case gatewayHost, remoteHost, gatewayPort, connectionMode, videoFrameInterval, videoJPEGQuality
         case speechPauseThreshold, elevenLabsVoiceId, speechLanguage, autoListen, wakeWordEnabled
         case directModel, directFallback, webSearchEnabled, memoryEnabled, listenWhenLocked, keepScreenOn
-        case glassesGestures, alwaysSendFrame
+        case glassesGestures, glassesCameraAlwaysOn, alwaysSendFrame
     }
 
     var isConfigured: Bool { baseURL != nil && !channelToken.isEmpty }
@@ -173,5 +175,6 @@ extension ClaudeConfig {
         keepScreenOn = try c.decodeIfPresent(Bool.self, forKey: .keepScreenOn) ?? defaults.keepScreenOn
         alwaysSendFrame = try c.decodeIfPresent(Bool.self, forKey: .alwaysSendFrame) ?? defaults.alwaysSendFrame
         glassesGestures = try c.decodeIfPresent(Bool.self, forKey: .glassesGestures) ?? defaults.glassesGestures
+        glassesCameraAlwaysOn = try c.decodeIfPresent(Bool.self, forKey: .glassesCameraAlwaysOn) ?? defaults.glassesCameraAlwaysOn
     }
 }

@@ -32,4 +32,4 @@
 
 ## Приложение для iPhone
 
-Собирается на GitHub: `.github/workflows/ios-build.yml` → файл `RayBanClaude.ipa` → установка через Sideloadly. С бесплатным Apple ID подпись действует 7 дней.
+Собирается на GitHub: `.github/workflows/ios-build.yml` → файл `RayBanClaude.ipa` → установка через AltServer (зажать Shift, щёлкнуть значок у часов, Sideload .ipa). С бесплатным Apple ID подпись действует 7 дней.

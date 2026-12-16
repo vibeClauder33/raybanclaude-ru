@@ -285,6 +285,9 @@ struct SettingsView: View {
             if let hint = rayBanManager.updateHint {
                 Label(hint, systemImage: "arrow.down.circle").font(.caption).foregroundStyle(Color.hudWarn)
             }
+            Toggle("Камера всегда включена", isOn: $viewModel.config.glassesCameraAlwaysOn)
+            Text("Claude сразу видит то же, что и вы. Кадр уходит ему только с вопросом. Быстрее садится батарея очков.")
+                .font(.caption).foregroundStyle(.secondary)
             Toggle("Жесты (пробная функция)", isOn: $viewModel.config.glassesGestures)
             if viewModel.config.glassesGestures, rayBanManager.isRegistered {
                 LabeledContent("Жесты", value: rayBanManager.gesturesActive ? "active" : "не активны")

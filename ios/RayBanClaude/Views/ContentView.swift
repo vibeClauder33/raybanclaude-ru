@@ -798,8 +798,8 @@ struct RayBanLayer: View {
                 VStack(spacing: 18) {
                     lens
                     if status == .standby && isConnected {
-                        HUDLabel("Камера выключена")
-                        Text("Камера очков включается только на время вопроса.")
+                        HUDLabel(rayBanManager.keepsCameraOn ? "Подождите" : "Камера выключена")
+                        Text(rayBanManager.keepsCameraOn ? "Включаю камеру очков …" : "Камера очков включается только на время вопроса.")
                             .font(.subheadline)
                             .foregroundStyle(Color.hudMuted)
                             .multilineTextAlignment(.center)
