@@ -12,6 +12,11 @@ final class AudioSessionManager {
 
     private let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP]
 
+    /// The glasses end their session when the audio session is configured again (Meta issue #292) – so only once
+    private var isActive = false
+    /// Since when the glasses' microphone (HFP) has been connected without interruption
+    private var bluetoothSince: Date?
+
     private init() {
         setupNotifications()
     }
@@ -25,8 +30,11 @@ final class AudioSessionManager {
         if !alreadyConfigured {
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
         }
+        if alreadyConfigured, isActive { return }
         try session.setActive(true)
+        isActive = true
         routeToBluetoothMicIfAvailable()
+        noteRoute()
     }
 
     /// Order for microphone and speaker: Ray-Ban Meta → other Bluetooth headset → iPhone.
@@ -48,6 +56,26 @@ final class AudioSessionManager {
             return
         }
         print("[Audio] No glasses and no Bluetooth microphone – using the iPhone")
+    }
+
+    private func noteRoute() {
+        guard isBluetoothInputActive else {
+            bluetoothSince = nil
+            return
+        }
+        if bluetoothSince == nil { bluetoothSince = Date() }
+    }
+
+    /// Wait until the glasses' microphone has been up for a few seconds: a session that starts while the
+    /// voice connection is still being set up gets refused. Gives up quietly if there is no Bluetooth microphone.
+    @MainActor
+    func waitForStableBluetooth(seconds: TimeInterval = 4, limit: TimeInterval = 9) async {
+        let deadline = Date().addingTimeInterval(limit)
+        while Date() < deadline, !Task.isCancelled {
+            noteRoute()
+            if let since = bluetoothSince, Date().timeIntervalSince(since) >= seconds { return }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
     }
 
     private func setPreferred(_ input: AVAudioSessionPortDescription, in session: AVAudioSession) {
@@ -83,6 +111,7 @@ final class AudioSessionManager {
     }
 
     func deactivate() {
+        isActive = false
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -100,6 +129,7 @@ final class AudioSessionManager {
     @objc private func handleRouteChange(notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+        noteRoute()
         // Glasses (back) or route changed externally → take the glasses back
         if reason == .newDeviceAvailable || reason == .override || reason == .routeConfigurationChange {
             routeToBluetoothMicIfAvailable()
@@ -111,6 +141,7 @@ final class AudioSessionManager {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
+            isActive = false
             NotificationCenter.default.post(name: .audioInterruptionBegan, object: nil)
         case .ended:
             let optionsRaw = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0

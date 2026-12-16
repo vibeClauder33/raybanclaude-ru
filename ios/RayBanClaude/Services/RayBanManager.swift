@@ -111,8 +111,9 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// Released before the app is suspended – don't reopen a session on its own
     private var isSuspended = false
     private var idleStopTask: Task<Void, Never>?
-    /// Audio (HFP) has been set up once and had time to settle
-    private var audioSettled = false
+    /// The current session has reached `.started` – if not, the glasses refused it
+    private var sessionDidStart = false
+    private var refusals = 0
 
     // MARK: Session and gesture state
 
@@ -139,7 +140,6 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private let sessionGap: TimeInterval = 2
     private var lastTeardown: Date = .distantPast
     private let sessionStartTimeout: TimeInterval = 20
-    private let hfpSettleDelay: UInt64 = 2_000_000_000       // 2 s according to the Meta docs
     private let photoTimeout: UInt64 = 12_000_000_000         // 12 s
     /// How long the camera stays on after a photo (for quick follow-up questions), then it switches off
     /// Long, because the glasses play their own sound at every camera start
@@ -180,6 +180,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     /// If a session ran this long, earlier failed attempts no longer count
     private let stableSessionDuration: TimeInterval = 60
 
+    private static let refusedMessage = "Очки не пускают приложение. Выключите их кнопкой питания на 10 секунд и включите снова"
     private static let pausedMessage = "Пауза – коснитесь панели очков"
 
     private var wearables: any WearablesInterface { Wearables.shared }
@@ -359,7 +360,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
                         self.startTask = nil
                         self.teardown(status: .connecting)
                     }
-                    pause = min(self.supervisorInterval * pow(2, Double(min(failures, 4))), self.supervisorMaxPause)
+                    pause = min(self.supervisorInterval * pow(2, Double(min(max(failures, self.refusals), 4))), self.supervisorMaxPause)
                 }
                 try? await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000))
             }
@@ -551,7 +552,10 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         if sinceLast < sessionGap {
             try? await Task.sleep(nanoseconds: UInt64((sessionGap - sinceLast) * 1_000_000_000))
         }
+        try? AudioSessionManager.shared.configureForVoiceChat()
+        await AudioSessionManager.shared.waitForStableBluetooth()
         guard !Task.isCancelled, isArmed else { return nil }
+        onDiagnostic?("audio: \(AudioSessionManager.shared.currentRouteLabel)")
 
         // 2. Device session
         let session: DeviceSession
@@ -569,6 +573,10 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             return nil
         }
         deviceSession = session
+        sessionDidStart = false
+        session.errorPublisher.listen { [weak self] error in
+            Task { @MainActor [weak self] in self?.onDiagnostic?("session error: \(error)") }
+        }.store(in: sessionTokens)
         // Subscribe before start() – publishers don't replay anything
         session.statePublisher.listen { [weak self] state in
             Task { @MainActor [weak self] in self?.handle(sessionState: state, of: session) }
@@ -583,11 +591,15 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
         guard await waitUntilStarted(session), deviceSession === session else {
             if deviceSession === session {
-                teardown(status: .error("Очки не отвечают. Включены ли они и раскрыты ли дужки?"))
+                let refused = session.state == .stopped || session.state == .stopping
+                if refused { refusals += 1 }
+                teardown(status: .error(refused ? Self.refusedMessage : "Очки не отвечают. Включены ли они и раскрыты ли дужки?"))
             }
             return nil
         }
         sessionStartedAt = Date()
+        sessionDidStart = true
+        refusals = 0
         observeDevice(session.device)
 
         // 3. Gestures – independent of the photo, which may already be waiting
@@ -631,11 +643,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         subscribe(to: cam)
 
         // 4. Set up audio over the glasses (HFP) BEFORE starting the stream and let it settle briefly the first time
-        try? AudioSessionManager.shared.configureForVoiceChat()
-        if !audioSettled {
-            try? await Task.sleep(nanoseconds: hfpSettleDelay)
-            audioSettled = true
-        }
+        // (done in `openSession` – touching the audio session now would end the glasses session)
         guard !Task.isCancelled, camera === cam else { return }
         cam.stream.start()
     }
@@ -863,6 +871,8 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     }
 
     private func sessionEnded() {
+        let refused = !sessionDidStart
+        if refused { refusals += 1 }
         if Date().timeIntervalSince(sessionStartedAt) > stableSessionDuration { sessionFailures = 0 }
         idleStopTask?.cancel()
         idleStopTask = nil
@@ -871,7 +881,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         let status: FrameSourceStatus = isArmed
             ? (connectionStatus.isReady || connectionStatus == .connecting ? .standby : connectionStatus)
             : .disconnected
-        teardown(status: status)
+        teardown(status: refused && isArmed ? .error(Self.refusedMessage) : status)
         scheduleSessionRetry()
     }
 

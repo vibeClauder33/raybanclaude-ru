@@ -240,6 +240,11 @@ final class SessionViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
+    /// With the glasses the microphone connection stays up: closing and opening it makes them refuse the app
+    private func quietMicrophone() {
+        if activeFrameSource == .rayBan { speechManager.pauseListening() } else { speechManager.releaseMicrophone() }
+    }
+
     private func logDiagnostic(_ text: String) {
         let time = Date().formatted(.dateTime.hour().minute().second())
         waitingDiagnostics.append("\(time) \(text)")
@@ -274,7 +279,7 @@ final class SessionViewModel: ObservableObject {
             if route == .direct {
                 activateDirect()
             } else if state != .disconnected {
-                speechManager.releaseMicrophone()
+                quietMicrophone()
                 state = .disconnected
             }
         }
@@ -412,7 +417,7 @@ final class SessionViewModel: ObservableObject {
         } else if canTalk && config.wakeWordEnabled {
             speechManager.enterStandby()
         } else {
-            speechManager.releaseMicrophone() // without the wake word nobody needs the microphone
+            quietMicrophone() // without the wake word nobody needs the microphone
         }
         state = isProcessing ? .thinking : restingState
     }

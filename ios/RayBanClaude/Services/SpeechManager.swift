@@ -314,6 +314,12 @@ final class SpeechManager: NSObject, ObservableObject {
 
     func muteLiveListening(_ muted: Bool) { segmenter.setMuted(muted) }
 
+    /// Stop listening but keep the microphone connection – with the glasses it must not be closed and opened again
+    func pauseListening() {
+        segmenter.stop()
+        stopListening()
+    }
+
     private func resumeLiveListening() {
         guard segmenter.isActive, let onSegment else { return }
         do {
