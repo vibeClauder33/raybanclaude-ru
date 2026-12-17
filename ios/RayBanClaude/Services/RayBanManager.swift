@@ -105,6 +105,8 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
     private var inputsDrain: Task<Void, Never>?
     private var inputsAttachTask: Task<Void, Never>?
     private nonisolated let gate = FrameGate()
+    /// The glasses send compressed HEVC; makeUIImage() can't unpack it (SDK 1.1.1)
+    private nonisolated let decoder = GlassesVideoDecoder()
     private var photoWaiter: CheckedContinuation<Data?, Never>?
     /// Glasses are selected as the image source and ready (camera only starts on demand)
     private var isArmed = false
@@ -640,6 +642,7 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
         }
         camera = cam
         sessionHadCamera = true
+        decoder.restart()
         subscribe(to: cam)
 
         // 4. Set up audio over the glasses (HFP) BEFORE starting the stream and let it settle briefly the first time
@@ -658,9 +661,9 @@ final class RayBanManager: NSObject, ObservableObject, FrameSource {
             }
         }.store(in: streamTokens)
 
-        stream.videoFramePublisher.listen { [weak self, gate] frame in
+        stream.videoFramePublisher.listen { [weak self, gate, decoder] frame in
             // Conversion off the main thread, only the result goes to the UI
-            guard let image = frame.makeUIImage() else {
+            guard let image = decoder.decode(frame.sampleBuffer) ?? frame.makeUIImage() else {
                 Task { @MainActor [weak self] in self?.noteUnreadableFrame() }
                 return
             }
